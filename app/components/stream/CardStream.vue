@@ -1,14 +1,18 @@
 <script setup lang="ts">
-// 对话流：按出现顺序渲染十三种卡片；跟随时内容一变高就贴到底部（新卡片、卡片展开、输入区变化都算），离开超过一屏出"回到底部"。
-import type { Card, Language } from '#shared/types/platform'
+// 对话流：按出现顺序渲染十四种卡片；跟随时内容一变高就贴到底部（新卡片、卡片展开、输入区变化都算），离开超过一屏出"回到底部"。
+import type { Card, Draft, Language } from '#shared/types/platform'
 
 const props = defineProps<{
   projectId: string
   cards: Card[]
   language: Language
   connectionLost: boolean
+  /** 当前运行的编号：不属于它的"进行中"卡片是刷新或重启之后留下的，按已停止显示 */
+  currentRunId: string | null
+  /** 项目的全部草稿：草稿卡片据此数出"同一句需求已经进过几份草稿" */
+  drafts: Draft[]
 }>()
-const emit = defineEmits<{ 'preview-draft': [draftId: string]; 'back-to-current': [] }>()
+const emit = defineEmits<{ 'preview-draft': [draftId: string]; 'back-to-current': []; prefill: [text: string] }>()
 const { t } = useI18n()
 
 const scroller = ref<HTMLElement | null>(null)
@@ -68,6 +72,7 @@ onBeforeUnmount(() => observer?.disconnect())
       <div ref="content" class="flex shrink-0 flex-col gap-2">
         <template v-for="card in cards" :key="card.id">
           <StreamCardUser v-if="card.kind === 'user'" :card="card" />
+          <StreamCardAgent v-else-if="card.kind === 'agent'" :card="card" :current-run-id="currentRunId" :connection-lost="connectionLost" />
           <StreamCardSpec v-else-if="card.kind === 'spec'" :card="card" />
           <StreamCardChangeSpec v-else-if="card.kind === 'changeSpec'" :card="card" />
           <StreamCardQuestion v-else-if="card.kind === 'question'" :card="card" :project-id="projectId" />
@@ -75,7 +80,7 @@ onBeforeUnmount(() => observer?.disconnect())
           <StreamCardAnswer v-else-if="card.kind === 'answer'" :card="card" />
           <StreamCardActivity v-else-if="card.kind === 'activity'" :card="card" />
           <StreamCardBuildCheck v-else-if="card.kind === 'buildCheck'" :card="card" />
-          <StreamCardVerification v-else-if="card.kind === 'verification'" :card="card" />
+          <StreamCardVerification v-else-if="card.kind === 'verification'" :card="card" :current-run-id="currentRunId" />
           <div v-else-if="card.kind === 'version'" aria-live="polite">
             <StreamCardVersion :card="card" />
           </div>
@@ -84,8 +89,10 @@ onBeforeUnmount(() => observer?.disconnect())
             <StreamCardDraft
               :card="card"
               :project-id="projectId"
+              :drafts="drafts"
               @preview-draft="id => emit('preview-draft', id)"
               @back-to-current="emit('back-to-current')"
+              @prefill="text => emit('prefill', text)"
             />
           </div>
           <StreamCardNotice v-else-if="card.kind === 'notice'" :card="card" />
