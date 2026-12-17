@@ -11,6 +11,7 @@
 - **上线一条命令。** 开发机上 `npm run deploy`：构建、传输、合并服务器环境变量文件、拉起、健康检查一次完成；重复执行即升级，`-- rollback` 回滚（ADR-0025，命令与环境变量表见[仓库 README](../../README.md)的「部署」一节）。
 - **构建在开发机做。** 部署服务器拉不到基础镜像，也不便修改守护进程配置；镜像经 SSH 整包送过去（ADR-0024）。
 - **入口不缓冲。** 事件流是长连接：应用已带 `X-Accel-Buffering: no`，入口网关不缓冲响应，线上实测卡片逐张实时出现。
+- **挂在子路径下，不占域根。** 应用整体挂在网关的某个子路径（如 `/atoms`）后面：前缀在构建期烧进镜像，页面、静态资源与接口都在该前缀之下；网关按 `PathPrefix` 路由，不用 Host 规则占用整个域根，根路径留给机器上已有的服务（2026-12-17 晚启用，见 §5 补记）。
 - **部署机信息不入库。** 仓库里的部署代码（Dockerfile 与 compose 文件）都是参数化的，不含部署机的地址、路径与配置；在线链接随交付提供，不写进公开仓库。
 
 ## 2. 部署架构与访问链路
@@ -29,7 +30,7 @@ flowchart TB
         DIR -->|"docker compose up -d"| C["容器（非 root）<br/>单服务进程"]
         ENV[".env<br/>模型 Key 与上限"] -.->|"env_file 注入"| C
         C <--> D[("数据目录（挂载卷）<br/>项目 · 生成物 · 应用数据")]
-        C --> HC["HEALTHCHECK<br/>探测 /api/examples"]
+        C --> HC["HEALTHCHECK<br/>探测 <子路径>/api/examples"]
         C --> G["模型接口"]
     end
     D -->|"每日 tar 打包"| BAK[("备份目录")]
@@ -39,11 +40,11 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    U["浏览器<br/>无痕窗口 / 手机流量"] -->|"80 / 443"| T["入口网关（已有）<br/>按 Host 路由 · 优先级最低"]
-    T --> C["应用容器 :3000<br/>只映射到宿主机回环"]
+    U["浏览器<br/>无痕窗口 / 手机流量"] -->|"80 / 443"| T["入口网关（已有）<br/>按子路径路由（PathPrefix）"]
+    T -->|"http://<访问地址>/atoms/"| C["应用容器 :3000<br/>只映射到宿主机回环<br/>整站烧在 /atoms 前缀下"]
     C -->|"页面 · 静态资源 · 生成物 HTML"| U
-    C <-->|"SSE 事件流（长连接，不缓冲）"| U
-    C <-->|"接口：项目 · 应用数据"| U
+    C -->|"SSE 事件流（长连接，不缓冲）"| U
+    C -->|"接口：项目 · 应用数据"| U
     U --> SB["生成物沙箱 iframe<br/>生成的应用只在浏览器里运行"]
     SB -.->|"存储桥：经父页面调接口"| C
 ```
@@ -54,7 +55,7 @@ flowchart LR
 |---|---|
 | 服务器 | 一台 Linux 云服务器（2 核、2 GB 即可；实测容器内存峰值不到 100 MB）；安装 Docker 与 compose 插件 |
 | 出网 | 服务器要能访问模型接口；**不需要**能访问 Docker Hub 与 npm（构建都在开发机） |
-| 入口 | 80/443 上的反向代理；已有 Traefik（docker provider）时用 `compose.traefik.yaml` 叠加，服务以 Host 路由挂进它的网络；没有 Traefik 时 compose 默认把 3000 映射到宿主机回环，再由任意反代转发 |
+| 入口 | 80/443 上的反向代理；已有 Traefik（docker provider）时用 `compose.traefik.yaml` 叠加，服务以子路径路由（`PathPrefix`）挂进它的网络，应用整体住在 `ATOMS_BASE_PATH`（如 `/atoms`）之下、不占域根；没有 Traefik 时 compose 默认把 3000 映射到宿主机回环，再由任意反代转发（转发到子路径时同样先设 `ATOMS_BASE_PATH` 再构建） |
 | 开发机 | Docker（构建镜像）、能 SSH 到服务器；部署由参数化脚本驱动（`npm run deploy`），机器细节只用环境变量指定、不入仓库（ADR-0025） |
 | 模型 | Key 一个；没有 Key 时是演示模式，一样能走通全流程 |
 
@@ -67,6 +68,15 @@ npm run dev              # http://localhost:3000
 
 没有配置 Key 时是演示模式，首页有说明。要接真实模型：把 `.env.example` 复制为 `.env.local`，填上 Key，重启。`.env.local` 不入库。
 
+生产构建在本机跑（与线上镜像里跑的是同一份产物）：
+
+```bash
+npm run build            # 生产构建 → .output/
+npm start                # 生产启动：http://localhost:3000
+```
+
+开发服务已经在 3000 端口跑着时，生产构建另指一个端口和数据目录——两个进程不要写同一个数据目录，例如 `PORT=3001 ATOMS_DATA_DIR=./data-local HOST=127.0.0.1 npm start`（`HOST=127.0.0.1` 表示只监听本机）。
+
 ## 5. 上线步骤
 
 **一键部署（ADR-0025）**：开发机在仓库根目录执行 `npm run deploy`，下面六步一次完成；配置来自环境变量（表见[仓库 README](../../README.md)「部署」），机器细节写在开发机本地不入库的 `.deploy.env`。重复执行即升级（新标签），`npm run deploy -- rollback` 换回上一个标签，`-- status` 查看状态。下表是脚本做的六步，也是不用脚本时手工执行的步骤。
@@ -77,9 +87,9 @@ npm run dev              # http://localhost:3000
 |---|---|---|
 | 1 | 开发机构建镜像：`docker build -t atoms-demo:<标签> .`（多阶段，构建上下文由 `.dockerignore` 收窄到约 1 MB） | `docker image inspect atoms-demo:<标签>` 存在，`Config.User` 是 `node` |
 | 2 | 送到服务器：`docker save \| gzip \| ssh <机> 'gunzip -c \| docker load'`（实测 266 MB、约 21 秒） | 服务器 `docker images` 看到镜像 |
-| 3 | 服务器建部署目录：两个 compose 文件传上去；`.env` 从 `.env.example` 复制、填 `MODEL_API_KEY`，再加部署变量（`COMPOSE_FILE`、`ATOMS_IMAGE`、`ATOMS_HOST`、`TRAEFIK_NETWORK`）；`chmod 600` | `ls -l` 权限 600；`docker compose config` 能解析 |
-| 4 | `docker compose up -d` | `docker compose ps` 为 healthy；`curl 127.0.0.1:3000/api/model-status` 返回 `ready`（配了 Key）或 `demo`（没配） |
-| 5 | 入口路由（已有 Traefik 时）：`compose.traefik.yaml` 把服务接进网关的网络，路由 `Host(<访问地址>)`、优先级 1，不与已有路径路由冲突 | 浏览器打开 `http://<访问地址>`；新建一个项目，看卡片是否逐张实时出现 |
+| 3 | 服务器建部署目录：两个 compose 文件传上去；`.env` 从 `.env.example` 复制、填 `MODEL_API_KEY`，再加部署变量（`COMPOSE_FILE`、`ATOMS_IMAGE`、`ATOMS_BASE_PATH`、`TRAEFIK_NETWORK`）；`chmod 600` | `ls -l` 权限 600；`docker compose config` 能解析 |
+| 4 | `docker compose up -d` | `docker compose ps` 为 healthy；`curl 127.0.0.1:3000<子路径>/api/model-status` 返回 `ready`（配了 Key）或 `demo`（没配） |
+| 5 | 入口路由（已有 Traefik 时）：`compose.traefik.yaml` 把服务接进网关的网络，路由 `PathPrefix(<子路径>)`，不做 StripPrefix（前缀已烧进镜像），不占用域根 | 浏览器打开 `http://<访问地址><子路径>/`；新建一个项目，看卡片是否逐张实时出现 |
 | 6 | 配每日备份（§6） | 第二天备份目录里有新文件 |
 
 ```yaml
@@ -107,8 +117,8 @@ services:
     networks: [gateway]        # gateway = Traefik 所在的 docker 网络（外部网络）
     labels:
       traefik.enable: "true"
-      traefik.http.routers.atoms-demo.rule: Host(`${ATOMS_HOST}`)
-      traefik.http.routers.atoms-demo.priority: "1"   # 压到最低：已有路径路由永远先匹配
+      # 只认子路径，不占主机根；前缀烧在镜像里，所以不做 StripPrefix
+      traefik.http.routers.atoms-demo.rule: PathPrefix(`${ATOMS_BASE_PATH}`)
       traefik.http.services.atoms-demo.loadbalancer.server.port: "3000"
 ```
 
@@ -123,6 +133,22 @@ services:
 - 资源：容器内存峰值 97 MB（整套端到端跑完）、稳态约 38 MB；容器访问模型接口的网络连通已验证（未注入 Key，返回 401 属预期）。
 - 随后的一键部署验证（ADR-0025）：`npm run deploy` 连续执行多次（重复发布与升级）、`rollback` 一次、`status` 若干次，全部成功；模型 Key 由脚本从开发机的本地环境变量文件种子进服务器（服务器上已有的值优先），`/api/model-status` 从 `demo` 变为 `ready`。容器重建后入口路由有最长约 40 秒的重新发现窗口，脚本的健康检查带重试。
 - 已知未做：备份 cron 未配置（§6 是待执行步骤）；HTTPS 未配——评审入口暂以 HTTP 访问，上域名与证书需要备案流程，未在本次范围。
+
+**2026-12-17 晚：线上第一次接入真实模型之后的缺陷与修复**
+
+- 现象【事实】：17:05 起构建的镜像（含当时在线上跑的那一版）里，页面引用的样式与脚本（`/_nuxt/*`）全部 404。应用没有服务端渲染，页面因此空白；容器的健康检查只探测 `/api/examples`，接口是通的，所以一直显示 healthy。开发服务上看不到这个问题，仓库里的检查也都不跑构建产物——此前 8 条线上用例通过时，线上跑的是更早的镜像。
+- 原因【事实】：服务端分块按"自身所在目录 + 相对路径"去找静态文件，那个位置没有文件。16:23 的镜像正常、17:05 的镜像出错；两者之间的源码改动里没有找到直接原因，触发条件没有定位到（要对比两个镜像的产物，当时本机的 Docker 守护进程连不上）。
+- 修复（ADR-0024 补记）：构建配置把静态资源内联进服务端包（`nitro.serveStatic: 'inline'`），产物不再依赖读盘路径；同时把应用用到的图标打进前端包（`icon.clientBundle.scan`，77 个）。
+- 验证【事实】：本机以这份生产构建启动两个实例（演示模式、上限模式），页面加载过程中的 14 个资源请求全部 200，图标文件与接口 200；仓库里 21 条端到端用例（演示 20、上限 1，用不入库的临时配置指向这两个实例）全部通过，3.0 分钟。假上游那 4 条要占一个固定的本地端口，会与同时进行的其它测试相撞，没有在构建产物上跑。
+- 没做的：部署脚本的健康检查没有加"页面引用的每个样式与脚本都是 200"这一项，上线后这类问题仍要靠冒烟发现【原因：改部署脚本需要所有者确认，这次只做了本机验证】。优先级：高，下一次上线之前。修复随下一次 `npm run deploy` 生效。
+
+**2026-12-17 晚：从"占用域根"改为"挂在子路径下"**
+
+- 背景【事实】：此前的入口规则是 `Host(<IP>)` 且优先级压到 1——应用虽然让开了同入口的路径路由，但裸根 `/` 与一切未匹配路径都落到本应用上。所有者指出这样直接占住 80 端口的域根太暴露，要求改走子路径。
+- 方案【决策】：应用整体挂在网关的 `ATOMS_BASE_PATH`（线上为 `/atoms`）之下。前缀在**构建期**由环境变量注入（`app.baseURL` + 客户端手写地址统一过 `withBase()`），页面、`/_nuxt` 资源与 `/api` 接口都住在这个前缀里；网关规则换成 `PathPrefix(/atoms)`，**不做 StripPrefix**——单页应用与烧进产物的路由都按带前缀的地址工作，剥掉前缀反而全部 404。不用运行时环境变量挪路由：Nitro 的路由在构建期定型，运行时改 `NUXT_APP_BASE_URL` 挪不动它们。
+- 兼容【事实】：带前缀的构建里，访问根路径与旧地址（`/`、`/api/*`）会 302 跳到对应的前缀地址，旧链接不断链。本地构建与端到端不设这个变量，行为与之前完全一致。
+- 验证【事实】：本机以 `ATOMS_BASE_PATH=/atoms` 构建后冒烟——`/atoms/` 与 `/atoms/api/*` 200、页面引用的资源全部落在 `/atoms/_nuxt/` 且 200、无 Key 时演示模式照常；浏览器冒烟走通首页 → 预置项目 → 预览沙箱（事件流与生成物取数都经前缀），无控制台错误。默认路径的单元与端到端全量回归照常通过（前缀对它们是空串）。
+- 边界【如实】：子路径是"收窄暴露面"，**不是认证**——知道地址的人仍然无需登录即可使用（这是交付要求"打开即用"的一部分）；要真正的访问控制需在网关加 basic-auth 一类中间件，与"无需注册、打开即用"冲突，未做，由所有者权衡。回滚有一个新约束：子路径烧在镜像里，回滚到的旧镜像若与当前 `ATOMS_BASE_PATH` 不一致会路由对不上（部署脚本在回滚时提示），那种情况要重新部署一个旧版本。
 
 ## 6. 数据与备份
 
@@ -140,7 +166,7 @@ services:
 
 | 情形 | 做法 |
 |---|---|
-| 新版本有问题 | 服务器上保留上一个镜像标签（不删旧镜像）；改 `.env` 里 `ATOMS_IMAGE` 指回旧标签，`docker compose up -d`。数据目录不用动——数据格式只在新增字段时变化，旧代码读不到新字段时按缺省处理 |
+| 新版本有问题 | 服务器上保留上一个镜像标签（不删旧镜像）；改 `.env` 里 `ATOMS_IMAGE` 指回旧标签，`docker compose up -d`。数据目录不用动——数据格式只在新增字段时变化，旧代码读不到新字段时按缺省处理。**注意**：子路径烧在镜像里，旧镜像若与当前 `ATOMS_BASE_PATH` 不一致（比如从占用域根的旧版换路径），路由会对不上，那种情况按 §5 重新部署一个设好前缀的旧版本 |
 | 数据损坏或误删 | 停容器（`docker compose stop`），用最近一份备份覆盖 `data/`，再 `docker compose start` |
 | Key 失效或换 Key | 只改部署目录的 `.env`，`docker compose up -d` 重启；不影响数据 |
 
@@ -177,5 +203,6 @@ services:
 | 试部署的痕迹 | 部署机 `docker images atoms-demo`；按部署地址打开（演示模式）；线上端到端用例见 §5 的记录 |
 | 数据在哪 | 部署目录的 `data/`：`ls <部署目录>/data/projects` |
 | 回滚 | 按 §7 的第一行做一次：镜像标签换回旧版，`up -d`，打开一个已有项目 |
+| 子路径生效 | 本机 `ATOMS_BASE_PATH=/atoms npm run build` 后 `PORT=3320 npm start`：`/atoms/` 200、页面资源都在 `/atoms/_nuxt/` 下、根路径 302 跳 `/atoms/`；不设该变量的构建行为与之前一致 |
 | Key 不入库 | `git ls-files \| grep -i env` 只应看到 `.env.example`；`grep -r MODEL_API_KEY .output/public/` 没有结果；部署目录 `ls -l` 里 `.env` 权限 600 |
 | 部署机信息不入库 | `npm run check:docs` 会拦截入库文件里的公网 IP 地址；入库文件里搜不到部署机的地址、路径与配置 |

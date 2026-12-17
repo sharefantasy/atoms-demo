@@ -1,5 +1,5 @@
 # 叠加在 compose.yaml 之上：机器的入口是已有的 Traefik（docker provider）时，把服务接到它的网络上并显式给出路由。
-# 用法：在 .env 里写 COMPOSE_FILE=compose.yaml:compose.traefik.yaml、ATOMS_HOST、TRAEFIK_NETWORK，之后照常 docker compose up -d。
+# 用法：在 .env 里写 COMPOSE_FILE=compose.yaml:compose.traefik.yaml、ATOMS_BASE_PATH、TRAEFIK_NETWORK，之后照常 docker compose up -d。
 # 后两个变量不给出就直接报错退出，不猜。
 services:
   atoms-demo:
@@ -7,10 +7,10 @@ services:
       - gateway
     labels:
       traefik.enable: "true"
-      traefik.http.routers.atoms-demo.rule: Host(`${ATOMS_HOST:?需要指定访问这个服务用的主机名或 IP}`)
+      # 只认子路径，不占主机根：根路径留给机器上已有的服务，本应用整体挂在 ATOMS_BASE_PATH（如 /atoms）之下。
+      # 前缀在构建期烧进镜像（页面、/_nuxt 资源与 /api 接口都住在这个前缀下），所以不做 StripPrefix。
+      traefik.http.routers.atoms-demo.rule: PathPrefix(`${ATOMS_BASE_PATH:?需要指定子路径，如 /atoms}`)
       traefik.http.routers.atoms-demo.entrypoints: web
-      # 优先级压到最低：同一个入口上已有的路径路由（规则更长）始终先匹配，不会被这条抢走
-      traefik.http.routers.atoms-demo.priority: "1"
       traefik.http.routers.atoms-demo.service: atoms-demo
       traefik.http.services.atoms-demo.loadbalancer.server.port: "3000"
 networks:

@@ -9,12 +9,20 @@ import type {
   VerificationResult,
   VerifyStep,
 } from '../../shared/types/platform'
+import { withBase } from '../utils/withBase'
 
 /** 等待验证的一个目标：runId 或 laneId，加上它的产物取法与验证项。 */
 export interface VerifyTarget {
   id: string
   artifactRef: string
   plan: VerificationPlan
+  /** 同一轮运行里第几次等待验证（ADR-0029）：自动恢复之后会再验证一次，编号不同才算新的目标。 */
+  attempt?: number
+}
+
+/** 目标的去重编号：运行编号加第几次验证。 */
+function targetKey(target: VerifyTarget): string {
+  return target.attempt === undefined ? target.id : `${target.id}@${target.attempt}`
 }
 
 const verifyStepSchema = z.discriminatedUnion('type', [
@@ -46,7 +54,7 @@ export function collectVerifyTargets(project: Project): VerifyTarget[] {
   const run = project.run
   if (run && run.status === 'waiting' && run.waitingFor === 'verification' && run.artifactRef && run.verificationPlan) {
     const parsed = verificationPlanSchema.safeParse(run.verificationPlan)
-    if (parsed.success) targets.push({ id: run.id, artifactRef: run.artifactRef, plan: parsed.data })
+    if (parsed.success) targets.push({ id: run.id, artifactRef: run.artifactRef, plan: parsed.data, attempt: run.verifyAttempt })
   }
   for (const lane of project.race?.lanes ?? []) {
     if (lane.status === 'waiting' && lane.artifactRef && lane.verificationPlan) {
@@ -136,7 +144,7 @@ export function createVerifier(opts: VerifierOptions): Verifier {
     storageInFlight += 1
     lastStorageAt = Date.now()
     // 标注成 string：避开 Nitro 按现存路由收窄方法名的类型推导（接口路由由别的模块提供）
-    const base: string = `/api/projects/${encodeURIComponent(opts.projectId())}/app-data`
+    const base: string = withBase(`/api/projects/${encodeURIComponent(opts.projectId())}/app-data`)
     try {
       if (msg.atoms === 'get') {
         const raw: unknown = await $fetch(base, { query: { key } })
@@ -239,7 +247,7 @@ export function createVerifier(opts: VerifierOptions): Verifier {
 
   async function clearVerifyData(projectId: string): Promise<void> {
     try {
-      await $fetch(`/api/projects/${encodeURIComponent(projectId)}/app-data`, { method: 'DELETE', query: { prefix: 'verify:' } })
+      await $fetch(withBase(`/api/projects/${encodeURIComponent(projectId)}/app-data`), { method: 'DELETE', query: { prefix: 'verify:' } })
     } catch {
       // 清理失败不阻塞验证
     }
@@ -254,54 +262,74 @@ export function createVerifier(opts: VerifierOptions): Verifier {
     // 清空之前必须先等存储桥安定：前一条最后一次保存还没回完就清空，它可能晚于清空落到服务端，把旧数据带进下一条
     //（实测 2026-12-17：删除项因此被判不通过——列表里多了一条上一条留下的待办）。
     let rendered = true
+    // 中止的原因（沙箱不可用、动作超时）：有它就不再往下执行，没执行到的验证项逐条写明，立刻交回（ADR-0029）
+    let abort: string | null = null
     for (const check of target.plan.checks) {
       if (disposed) return
-      if (rendered) {
-        await settleAfterReady()
-        if (disposed) return
-        await clearVerifyData(projectId)
-        if (disposed) return
-        rendered = await loadUntilReady(target.artifactRef)
-        if (disposed) return
-      }
-      if (!rendered) {
-        results.push({ criterion: check.criterion, kind: check.kind, passed: false, error: '页面没有渲染出来，无法执行验证' })
-        continue
-      }
-      const first = await runSteps(check.steps)
-      for (const e of first.errors) collected.add(e)
-      let passed = first.ok
-      let error = first.error ?? ''
-      // 持久化：操作、刷新、再检查；没有 after 就视为通过
-      if (passed && check.kind === 'persistence' && check.after && check.after.length > 0) {
-        const reloaded = await loadUntilReady(target.artifactRef)
-        if (disposed) return
-        if (!reloaded) {
-          passed = false
-          error = '刷新后页面没有重新渲染，无法检查数据是否还在'
-        } else {
-          const second = await runSteps(check.after)
-          for (const e of second.errors) collected.add(e)
-          if (!second.ok) {
+      let passed = false
+      let error = ''
+      try {
+        if (rendered) {
+          await settleAfterReady()
+          if (disposed) return
+          await clearVerifyData(projectId)
+          if (disposed) return
+          rendered = await loadUntilReady(target.artifactRef)
+          if (disposed) return
+        }
+        if (!rendered) {
+          results.push({ criterion: check.criterion, kind: check.kind, passed: false, error: '页面没有渲染出来，无法执行验证' })
+          continue
+        }
+        const first = await runSteps(check.steps)
+        for (const e of first.errors) collected.add(e)
+        passed = first.ok
+        error = first.error ?? ''
+        // 持久化：操作、刷新、再检查；没有 after 就视为通过
+        if (passed && check.kind === 'persistence' && check.after && check.after.length > 0) {
+          // 刷新前也要等存储桥安定：最后一次点击触发的保存是异步的（经父页面走接口），
+          // 抢在它落地前刷新，保存就死在半路，刷新后读到的是旧值（实测 2026-12-17：
+          // 番茄钟"点两次到 2、刷新后仍是 2"因此偶发判不通过，e2e-05 / e2e-17 各中招一次）
+          await settleAfterReady()
+          if (disposed) return
+          const reloaded = await loadUntilReady(target.artifactRef)
+          if (disposed) return
+          if (!reloaded) {
             passed = false
-            error = second.error ?? ''
+            error = '刷新后页面没有重新渲染，无法检查数据是否还在'
+          } else {
+            const second = await runSteps(check.after)
+            for (const e of second.errors) collected.add(e)
+            if (!second.ok) {
+              passed = false
+              error = second.error ?? ''
+            }
           }
         }
+      } catch (err) {
+        abort = errorText(err)
+        break
       }
       results.push({ criterion: check.criterion, kind: check.kind, passed, error })
     }
     if (disposed) return
+    if (abort !== null) {
+      // 以前这里是静默放弃：结果不交回，服务端一直等到运行的时间上限（实测约 8 分钟）才结束
+      for (const check of target.plan.checks.slice(results.length)) {
+        results.push({ criterion: check.criterion, kind: check.kind, passed: false, error: `验证在页面里没有执行完：${abort}` })
+      }
+    }
     // 没有验证项时也要回答"能不能渲染"，不能凭空写成通过
-    if (rendered && target.plan.checks.length === 0) rendered = await loadUntilReady(target.artifactRef)
+    if (abort === null && rendered && target.plan.checks.length === 0) rendered = await loadUntilReady(target.artifactRef)
     if (disposed) return
     // 等最后一条的写入落地，再清掉这一轮的验证数据，交回结果
     await settleAfterReady()
     if (disposed) return
     await clearVerifyData(projectId)
     if (disposed) return
-    const report: VerificationReport = { runId: target.id, rendered, errors: [...collected], results }
+    const report: VerificationReport = { runId: target.id, rendered, errors: [...collected], results, ...(abort === null ? {} : { aborted: true }) }
     try {
-      await $fetch(`/api/projects/${encodeURIComponent(projectId)}/verification`, { method: 'POST', body: report })
+      await $fetch(withBase(`/api/projects/${encodeURIComponent(projectId)}/verification`), { method: 'POST', body: report })
     } catch (err) {
       // 409：服务端已经不在等这一份结果（比如刷新前的那一轮已经交过），不算错误
       const status = (err as { status?: number; statusCode?: number }).status ?? (err as { statusCode?: number }).statusCode
@@ -315,13 +343,13 @@ export function createVerifier(opts: VerifierOptions): Verifier {
     const next = queue.shift()
     if (!next) return
     pumping = true
-    inFlight.add(next.id)
+    inFlight.add(targetKey(next))
     void runTarget(next)
       .catch((err) => console.error('[verify] 目标验证中断。', err))
       .finally(() => {
-        inFlight.delete(next.id)
+        inFlight.delete(targetKey(next))
         // 没跑完（组件已卸载）的目标不记完成：下次挂载会重新验证
-        if (!disposed) completedTargets.add(next.id)
+        if (!disposed) completedTargets.add(targetKey(next))
         pumping = false
         pump()
       })
@@ -352,8 +380,9 @@ export function createVerifier(opts: VerifierOptions): Verifier {
   function submit(targets: VerifyTarget[]): void {
     if (disposed) return
     for (const target of targets) {
-      if (completedTargets.has(target.id) || inFlight.has(target.id)) continue
-      if (queue.some((q) => q.id === target.id)) continue
+      const key = targetKey(target)
+      if (completedTargets.has(key) || inFlight.has(key)) continue
+      if (queue.some((q) => targetKey(q) === key)) continue
       queue.push(target)
     }
     pump()

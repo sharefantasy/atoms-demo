@@ -1,6 +1,7 @@
 // 接口调用与错误归一：服务端出错时返回 { error: { code, params } }，这里把它包成 ApiError；
 // 文案按代码查中英表（架构设计 §3），服务端不拼界面语言。
 import type { ApiErrorBody } from '#shared/types/platform'
+import { withBase } from '../utils/withBase'
 import { useI18n } from './useI18n'
 
 export class ApiError extends Error {
@@ -24,7 +25,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** $fetch 的薄封装：把服务端的结构化错误与网络错误统一包成 ApiError。 */
 export async function apiFetch<T>(url: string, opts?: Parameters<typeof $fetch>[1]): Promise<T> {
   try {
-    return await $fetch<T>(url, opts)
+    return await $fetch<T>(withBase(url), opts)
   } catch (err) {
     // FetchError：拿响应体里的结构化错误；拿不到就当网络错误
     const cause = (err as { data?: unknown; response?: { _data?: unknown } })?.data

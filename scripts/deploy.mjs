@@ -76,6 +76,7 @@ function loadConfig() {
     sshArgs: env.DEPLOY_SSH_ARGS ?? '',
     dir: env.DEPLOY_DIR ?? '~/atoms-demo',
     host: env.ATOMS_HOST ?? '',
+    basePath: (env.ATOMS_BASE_PATH ?? '').trim().replace(/\/+$/, ''),
     traefikNetwork: env.TRAEFIK_NETWORK ?? '',
     keepImages: Math.max(1, Number(env.DEPLOY_KEEP_IMAGES ?? 3) || 3),
     envFile: file,
@@ -83,6 +84,12 @@ function loadConfig() {
   if (!config.ssh) fail('缺少 DEPLOY_SSH（目标服务器的 SSH 地址，user@host）', `在 ${config.envFile} 或环境变量里提供后重试`)
   if (/[\s'"]/.test(config.dir)) fail(`DEPLOY_DIR 含空格或引号：${config.dir}`, '换一个不含空格的部署目录')
   if (!/^[~\/]/.test(config.dir)) config.dir = `~/${config.dir}` // 相对路径按家目录理解
+  if (config.basePath && !/^\/[A-Za-z0-9][A-Za-z0-9/_-]*$/.test(config.basePath)) {
+    fail(`ATOMS_BASE_PATH 不是合法子路径：${config.basePath}`, '要形如 /atoms：以 / 开头，只用字母数字、下划线、连字符与斜杠，结尾不带 /')
+  }
+  if (config.host && config.traefikNetwork && !config.basePath) {
+    fail('走 Traefik 入口时必须给出 ATOMS_BASE_PATH（应用整体挂在哪个子路径下，如 /atoms）', `在 ${config.envFile} 里加上后重试；不再用 Host 规则占用整个域根`)
+  }
   return config
 }
 
@@ -109,6 +116,8 @@ function composeFiles(config) {
 
 function forcedEnv(config, tag) {
   const forced = { ATOMS_IMAGE: `${IMAGE}:${tag}`, COMPOSE_FILE: composeFiles(config) }
+  // 子路径与镜像是一对（前缀烧进构建产物）：路由规则和探活地址都以这份配置为准，避免服务器上残留旧值
+  forced.ATOMS_BASE_PATH = config.basePath
   if (config.host) forced.ATOMS_HOST = config.host
   if (config.traefikNetwork) forced.TRAEFIK_NETWORK = config.traefikNetwork
   return forced
@@ -144,21 +153,21 @@ function currentTag(config) {
 function healthCheck(config) {
   let ok = false
   for (let i = 0; i < 40; i += 1) {
-    const body = remoteCapture(config, 'curl -s -m 3 -o /dev/null -w "%{http_code}" http://127.0.0.1:3000/api/examples || true').trim()
+    const body = remoteCapture(config, `curl -s -m 3 -o /dev/null -w "%{http_code}" http://127.0.0.1:3000${config.basePath}/api/examples || true`).trim()
     if (body === '200') { ok = true; break }
     spawnSync('sleep', ['1'])
   }
-  if (!ok) fail('容器起来后 40 秒内 /api/examples 没有就绪', 'docker compose logs 查看容器日志；确认后重试 deploy')
-  console.log(`✓ 容器健康检查通过（127.0.0.1:3000）`)
+  if (!ok) fail(`容器起来后 40 秒内 ${config.basePath}/api/examples 没有就绪`, 'docker compose logs 查看容器日志；确认后重试 deploy')
+  console.log(`✓ 容器健康检查通过（127.0.0.1:3000${config.basePath}）`)
   if (config.host) {
     // 容器重建后的几十秒里入口路由会短暂消失（旧容器移除、网关重新发现），所以带重试
     let body = ''
     for (let i = 0; i < 15; i += 1) {
-      body = sh(`curl -s -m 8 http://${config.host}/api/model-status || true`, { capture: true }).trim()
+      body = sh(`curl -s -m 8 http://${config.host}${config.basePath}/api/model-status || true`, { capture: true }).trim()
       if (body.includes('"status"')) break
       spawnSync('sleep', ['3'])
     }
-    if (body.includes('"status"')) console.log(`✓ 入口可达（http://${config.host}）：${body}`)
+    if (body.includes('"status"')) console.log(`✓ 入口可达（http://${config.host}${config.basePath}）：${body}`)
     else console.log(`! 入口在 45 秒重试内未探活成功——确认 ATOMS_HOST 与入口路由后，从浏览器打开验证`)
   }
 }
@@ -179,8 +188,8 @@ function deploy(config) {
   const pad = (n) => String(n).padStart(2, '0')
   const tag = process.env.ATOMS_IMAGE_TAG ?? `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`
 
-  console.log(`== 1/5 构建镜像 ${IMAGE}:${tag}`)
-  sh(`docker build --provenance=false -q -t ${IMAGE}:${tag} .`) // 关闭 provenance：目标机的 Docker 版本可能较旧，只认普通镜像清单
+  console.log(`== 1/5 构建镜像 ${IMAGE}:${tag}${config.basePath ? `（子路径 ${config.basePath}）` : ''}`)
+  sh(`docker build --provenance=false -q --build-arg ATOMS_BASE_PATH=${config.basePath} -t ${IMAGE}:${tag} .`) // 关闭 provenance：目标机的 Docker 版本可能较旧，只认普通镜像清单
 
   console.log('== 2/5 整包传输（docker save | gzip | ssh | docker load）')
   sh(`docker save ${IMAGE}:${tag} | gzip -1 | ssh ${remoteBase(config)} 'gunzip -c | docker load'`, { timeoutMs: 900_000 })
@@ -212,6 +221,7 @@ function rollback(config) {
   const merged = mergeDeployEnv({ example: '', local: '', server: readServerEnv(config), forced: forcedEnv(config, previous.tag) })
   writeServerEnv(config, merged)
   console.log(`回滚：${IMAGE}:${current} → ${IMAGE}:${previous.tag}`)
+  console.log(`注意：子路径是构建期烧进镜像的——回滚到的旧镜像若与当前 ATOMS_BASE_PATH（${config.basePath || '根路径'}）不一致，路由会对不上；那种情况重新 deploy 一个旧版本`)
   remote(config, `cd ${config.dir} && docker compose up -d 2>&1 | tail -2`)
   healthCheck(config)
   console.log('完成：已换回上一个版本。再执行一次 rollback 会回到更早的一版')
@@ -220,10 +230,10 @@ function rollback(config) {
 function status(config) {
   console.log(`当前版本：${serverImageRecord(config) || '（未部署）'}`)
   remote(config, `cd ${config.dir} 2>/dev/null && docker compose ps || echo '（部署目录不存在）'`)
-  const model = remoteCapture(config, 'curl -s -m 3 http://127.0.0.1:3000/api/model-status || true').trim()
+  const model = remoteCapture(config, `curl -s -m 3 http://127.0.0.1:3000${config.basePath}/api/model-status || true`).trim()
   console.log(`模型状态（容器内）：${model || '（服务未就绪）'}`)
   if (config.host) {
-    const publicModel = sh(`curl -s -m 8 http://${config.host}/api/model-status || true`, { capture: true }).trim()
+    const publicModel = sh(`curl -s -m 8 http://${config.host}${config.basePath}/api/model-status || true`, { capture: true }).trim()
     console.log(`模型状态（入口）：${publicModel || '（入口未探活成功）'}`)
   }
 }

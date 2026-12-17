@@ -3,6 +3,7 @@
 import { computed, onBeforeUnmount, ref, type ComputedRef, type Ref } from 'vue'
 import type { Card, Project } from '#shared/types/platform'
 import { apiFetch } from './useApiError'
+import { withBase } from '../utils/withBase'
 
 const RECONNECT_BASE_MS = 1000
 const RECONNECT_MAX_MS = 10000
@@ -54,7 +55,7 @@ export function useProject(projectId: string): UseProject {
   function connect(): void {
     clearReconnect()
     source?.close()
-    const es = new EventSource(`/api/projects/${encodeURIComponent(projectId)}/events`)
+    const es = new EventSource(withBase(`/api/projects/${encodeURIComponent(projectId)}/events`))
     source = es
 
     es.addEventListener('open', () => {

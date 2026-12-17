@@ -3,6 +3,7 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { z } from 'zod'
 import { SANDBOX_PERMISSIONS } from '../../../shared/sandbox'
+import { withBase } from '../../utils/withBase'
 
 const props = defineProps<{ projectId: string; src: string; title?: string }>()
 const emit = defineEmits<{ ready: []; error: [message: string] }>()
@@ -42,7 +43,7 @@ function reply(kind: 'value' | 'saved', id: number, extra: Record<string, unknow
 }
 
 function appDataUrl(): string {
-  return '/api/projects/' + encodeURIComponent(props.projectId) + '/app-data'
+  return withBase('/api/projects/' + encodeURIComponent(props.projectId) + '/app-data')
 }
 
 async function bridgeStorage(msg: StorageMessage): Promise<void> {
