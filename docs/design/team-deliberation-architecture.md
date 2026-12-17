@@ -33,7 +33,7 @@
 
 | 方案 | 做法 | 模型调用 | 等待 | 代码量 | 主要风险 | 结论 |
 |---|---|---|---|---|---|---|
-| A 双层，按需调用 | 主助手先写简报、定名单；被请到的角色各调用一次；主助手汇总并写规格 | 每次运行最多多 5 次 | 多 1 到 1.5 分钟（两位并行后减半）【估计，待实测】 | 中 | 限流、某一位失败、第 2 步变慢 | **采用【决策】** |
+| A 双层，按需调用 | 主助手先写简报、定名单；被请到的角色各调用一次；主助手汇总并写规格 | 每次运行最多多 5 次 | 【事实，GLM-5.3 实测 2026-12-17】四位角色的研讨约 5 秒（两位并行；逐位时约 11 秒），规格那一次调用另计 16 到 19 秒 | 中 | 限流、某一位失败、第 2 步变慢 | **采用【决策】** |
 | B 单次调用出四个视角 | 规格的 JSON 里多一段研讨记录，调用结束后平台按顺序写进卡片 | 不变 | 多一段呈现间隔 | 小 | 视角不独立：是同一个模型换四个角度，不是四个角色 | **否决**（第一版的提案，所有者 2026-12-17 否决） |
 | C 平台演绎 | 不经模型，用模板从规格反推出几条发言并做动画 | 不变 | 无 | 小 | 假的：发言不是任何人想过的，与"如实"冲突 | 否决 |
 | D 把流水线改写成智能体循环 | 主助手自己决定下一步：请人、写代码、验证，直到它说做完 | 不定 | 不定 | 大 | 顺序、闸门、超时都交给模型；与"流水线是代码"冲突 | 否决 |
@@ -69,7 +69,7 @@ A 的代价【判断】：意见之间不互相修正，重复的由主助手在
 | 方案 | 结论 |
 |---|---|
 | 逐位调用（第 3 批） | 先做：流水线最简单，一位结束再请下一位 |
-| 两路并行（第 5 批） | 再做：两位同时调用，名单上其余的卡片先出现、标"排队中"；停止时一起收尾 |
+| 两路并行（第 5 批，已实现） | 再做：两位同时调用，名单上其余的卡片先出现、标"排队中"；一位说完，排队的顶上；停止时一起收尾 |
 | 四位同时发出，全靠通道排队 | 不做：一次运行会占满两个名额，别的项目要等整段研讨结束 |
 
 ## 3. 总览
@@ -95,7 +95,7 @@ flowchart LR
 |---|---|
 | 谁产出内容 | 大脑：模型从每次调用的 JSON 里取；演示数据从场景记录里读 |
 | 谁定请谁 | 主助手在那次简报调用的输出里给出名单；名单的人数上限、去重、额度由流水线把关 |
-| 谁定顺序与节奏 | 流水线：卡片按名单顺序创建，一位结束再请下一位（第 5 批起两路并行） |
+| 谁定顺序与节奏 | 流水线：卡片按名单顺序一次出齐，两位同时请，一位说完、排队的顶上；意见按名单顺序交给规格，谁先说完不影响 |
 | 谁落库 | 存储层：与其它卡片相同，先落盘再推 `cards` 事件 |
 | 谁渲染 | 界面：卡片是唯一的数据来源，组件里不另存状态 |
 
@@ -230,10 +230,10 @@ const specOutSchema = z.object({
 ### 4.4 大脑接口
 
 ```ts
-export interface BriefInput extends BrainIo { text: string; mode: Mode }
+export interface BriefInput extends BrainIo { text: string }
 export interface BriefOut { brief: string; roles: PerspectiveRole[] }
 
-export interface PerspectiveInput extends BrainIo { text: string; mode: Mode; brief: string; role: PerspectiveRole }
+export interface PerspectiveInput extends BrainIo { text: string; brief: string; role: PerspectiveRole }
 export interface PerspectiveOut { point: string; note: string }
 
 export interface SpecInput extends BrainIo {
@@ -265,7 +265,7 @@ export interface Brain {
 }
 ```
 
-流水线只认这个形状。模型大脑每个方法是一次调用；演示大脑从场景记录里读，接口相同。
+流水线只认这个形状。模型大脑每个方法是一次调用；演示大脑从场景记录里读，接口相同。简报与角色的输入不带 `mode`——它们的提示词用不到（实现时的出入，2026-12-17 按实现改回）。
 
 ### 4.5 演示场景记录的新字段
 
@@ -306,11 +306,13 @@ flowchart TD
 |---|---|---|
 | `main-brief.md` | 主助手 · 简报 | 新写 |
 | `main-assemble.md` | 主助手 · 汇总并写规格与完成标准 | 现在的规格提示词，加上简报、意见与汇总的约定 |
-| `main-plan.md` | 主助手 · 计划 | 现在的计划提示词（第 8 批迁入） |
-| `main-triage.md` | 主助手 · 判断修改还是提问 | 现在的修改判定提示词（第 8 批迁入） |
+| `main-plan.md` | 主助手 · 计划 | 原来的计划提示词（第 8 批迁入） |
+| `main-edit-decide.md` | 主助手 · 判断修改还是提问 | 原来的修改判定提示词（第 8 批迁入） |
 | `product.md`、`design.md`、`engineer-view.md`、`verifier.md` | 四位角色 · 各一条意见 | 新写 |
-| `engineer-code.md`、`engineer-patch.md`、`engineer-repair.md` | Dave · 写代码、补丁、修复 | 现在的三份提示词（第 8 批迁入） |
-| `rules/json.md`、`rules/selector.md`、`rules/check-format.md`、`rules/artifact.md` | 四段共用的规则 | 现在的四个常量（第 8 批迁入） |
+| `engineer-code.md`、`engineer-patch.md`、`engineer-repair-patch.md`、`engineer-repair-full.md` | Dave · 写代码、补丁、修复（有代码就打补丁、没有代码就整份重写，各一份） | 原来的提示词（第 8 批迁入） |
+| `rules/json.md`、`rules/selector.md`、`rules/check-format.md`、`rules/artifact.md`、`rules/assembly.md` | 五段共用的规则 | 前四段是原来的四个常量（第 8 批迁入）；最后一段是汇总的约定（第 1 批新写） |
+
+【事实】设计初稿里写作 `main-triage.md` 与 `engineer-repair.md`；实现时按两种修复方式拆成两份，文件名以这张表为准。一共十二份提示词、五段规则。
 
 加载器很小：每份文件一个显式的导入，路径写死，打包时就被解析，没有"运行时找不到文件"这一回事。
 
@@ -332,6 +334,8 @@ export function renderPrompt(file: PromptFile, vars: Record<string, string>): st
 | 类型 | 一行的类型声明（`declare module '*.md'`）。它放在 `shared/types/` 下：服务端与界面两个类型工程都会读到加载器的代码，只有这个目录对两者都可见 |
 | 测试 | 一条单元测试把每个文件都用样例值渲染一遍。单元测试跑在 Vite 上，Vite 没有"`.md` 即原文"这条规则，所以 `vitest.config.ts` 里有一个几行的等价处理 |
 | 导入的写法 | `import text from './prompts/x.md'`，不带 `?raw`。服务端的打包工具原生支持这种写法【事实：第 1 批实测，构建后七段提示词原文都出现在服务端的产物里】；`?raw` 只在 Vite 里有效，真实构建会失败。没有退到运行时读盘 |
+
+全部迁入之后，代码只给每份文件真正的数据：语言规则 `langRule`，加上这份文件自己的那一段——有没有提问环节、用户回答了什么、有没有研讨。要 JSON 的调用都在文件里写 `{{rules/json}}`，写整份产物的两份写 `{{rules/artifact}}`，规格与修改判定写 `{{rules/check-format}}` 与 `{{rules/selector}}`；同一段文字只写一处，改一次全部生效。【事实，2026-12-17】迁移前后把 52 组提示词逐字比对（中英两种语言 × 四种模式 × 有无研讨，以及简报、四位意见、计划、代码、修改判定、补丁、修复的各种输入），全部相同。比对脚本是一次性的，不入库；长期守着的是单元测试 `prompt-files`。
 
 每个角色的文件里写什么：
 
@@ -359,12 +363,17 @@ sequenceDiagram
     P->>B: 简报（请谁）
     B-->>P: 简报与名单
     P->>S: 简报卡：完成
-    loop 名单上的每一位（第 5 批起两路并行）
-        P->>S: 角色卡：进行中
-        S-->>U: cards
-        P->>B: 这一位的意见
+    P->>S: 名单上的角色卡一次出齐：前两位进行中，其余排队中
+    S-->>U: cards
+    par 两位同时请（各自从名单里领下一位）
+        P->>B: 意见
         B-->>P: 意见与考虑
-        P->>S: 角色卡：完成
+        P->>S: 这一位：完成；排队的顶上
+        S-->>U: cards
+    and
+        P->>B: 意见
+        B-->>P: 意见与考虑
+        P->>S: 这一位：完成；排队的顶上
         S-->>U: cards
     end
     P->>S: 汇总卡：进行中
@@ -380,58 +389,75 @@ sequenceDiagram
 
 ```ts
 // 第 2 步里，"草稿里已有规格就直接复用"之后：
-const seen = config.team.enabled ? await deliberate(ctx) : { brief: '', perspectives: [] }
+const seen = config.teamDeliberation ? await deliberate(ctx) : null // 一开始就是演示模式时也是 null：不出注定失败的卡片
+const team = seen?.brief ? { brief: seen.brief, perspectives: seen.perspectives } : undefined
 
-const assemblyCard = agentCard(ctx, 'main', 'assembly')
-await addCard(ctx.projectId, assemblyCard)
+const assemblyCard = seen ? agentCard(ctx, 'main', 'assembly') : null
+if (assemblyCard) await addCard(ctx.projectId, assemblyCard)
 let out: SpecOut
 try {
-  out = await ctx.brain.spec({ text: ctx.messageText, mode: ctx.mode, language: ctx.lang, signal: ctx.signal, hooks: cardHooks(ctx, assemblyCard), budget: ctx.budget, brief: seen.brief, perspectives: seen.perspectives })
-  await updateCard(ctx.projectId, assemblyCard.id, (c) => { c.text = out.assembly?.summary ?? ''; c.dispositions = out.assembly?.dispositions ?? []; c.status = 'done' })
+  // 汇总卡就是规格那一次调用：它的排队、重试与实时思路也写在汇总卡上
+  out = await ctx.brain.spec({ text: ctx.messageText, mode: ctx.mode, language: ctx.lang, signal: ctx.signal, hooks: assemblyCard ? cardHooks(ctx, assemblyCard.id) : hooks, budget: ctx.budget, ...(team ?? {}) })
+  await updateCard(ctx.projectId, assemblyCard.id, (c) => { c.text = out.assembly?.summary ?? ''; c.dispositions = out.assembly?.dispositions ?? []; c.status = 'done'; endCall(c) })
 } catch (e) {
-  await settleAgentCards(ctx, e) // 与规格现在的失败路径相同：停止与超时 → 已停止；其它 → 失败
+  if (assemblyCard) await settleAgentCard(ctx, assemblyCard.id, e) // 与规格现在的失败路径相同：停止与超时 → 已停止；其它 → 失败
   throw e
 }
 // 之后不变：写规格卡片、问题卡片
 ```
 
 ```ts
-/** 研讨：简报 → 名单上的每一位 → 把已有的内容交给规格那一次调用。任何一段失败都不影响规格。 */
-async function deliberate(ctx: RunContext): Promise<{ brief: string; perspectives: Perspective[] }> {
+/** 研讨：简报 → 名单上的每一位（两位同时请）→ 把已有的内容交给规格那一次调用。任何一段失败都不影响规格。 */
+async function deliberate(ctx: RunContext): Promise<{ brief: string; perspectives: Perspective[] } | null> {
+  // 一开始就是演示模式：这一次模型调用注定失败，随后的规格调用会触发切换、从第 2 步用演示数据重来——所以这里不出卡片
+  if (ctx.demoFromStart && ctx.brain.source !== 'demo') return null
   await setRunProgress(ctx, 2, t(ctx.lang).stepActivity(2, t(ctx.lang).deliberating)) // 团队正在商量规格（第 2/8 步）
   const briefCard = agentCard(ctx, 'main', 'brief')
   await addCard(ctx.projectId, briefCard)
-  let brief: BriefOut = { brief: '', roles: [] }
+  let brief: BriefOut
   try {
     await emitDemoDelay(ctx) // 只有演示模式会等：模拟思考的那一段
-    brief = await ctx.brain.brief({ text: ctx.messageText, mode: ctx.mode, language: ctx.lang, signal: ctx.signal, hooks: cardHooks(ctx, briefCard), budget: ctx.budget })
+    brief = await ctx.brain.brief({ text: ctx.messageText, language: ctx.lang, signal: ctx.signal, hooks: cardHooks(ctx, briefCard.id), budget: ctx.budget })
   } catch (e) {
-    await settleAgentCards(ctx, e)
+    await settleAgentCard(ctx, briefCard.id, e)
     if (!optional(e)) throw e // 停止、超时、切到演示模式：照旧往外抛
     return { brief: '', perspectives: [] } // 简报失败：不请任何人，规格照常写
   }
-  const roles = [...new Set(brief.roles)].slice(0, TEAM_MAX_ROLES)
-  await updateCard(ctx.projectId, briefCard.id, (c) => { c.text = brief.brief; c.invited = roles; c.status = 'done' })
+  await updateCard(ctx.projectId, briefCard.id, (c) => { c.text = brief.brief; c.invited = brief.roles; c.status = 'done'; endCall(c) })
 
-  const perspectives: Perspective[] = []
-  for (const role of roles) { // 第 5 批：换成两个工作者，名单上其余的卡片先出现、标"排队中"
-    const card = agentCard(ctx, role, 'perspective')
-    await addCard(ctx.projectId, card)
-    if (!spare(ctx.budget, 2)) { await skipRole(ctx, card); continue } // 给汇总留两次
-    try {
-      await emitDemoDelay(ctx)
-      const said = await ctx.brain.perspective({ text: ctx.messageText, mode: ctx.mode, language: ctx.lang, signal: ctx.signal, hooks: cardHooks(ctx, card), budget: ctx.budget, brief: brief.brief, role })
-      await updateCard(ctx.projectId, card.id, (c) => { c.text = said.point; c.note = said.note; c.status = 'done' })
-      perspectives.push({ role, ...said })
-    } catch (e) {
-      await settleAgentCards(ctx, e)
-      if (!optional(e)) throw e
+  // 名单上的卡片一次出齐：前两位进行中，其余排队中（位置是这一次研讨里的次序；轮到它、进了平台队列之后，位置改由通道报）
+  const line = brief.roles.map((role, i) => ({ role, card: agentCard(ctx, role, 'perspective', i < TEAM_WORKERS ? 'running' : 'queued'), said: null }))
+  await addCards(ctx.projectId, line.map((s) => s.card))
+
+  // 两位同时请：各自从名单里领下一位。停止、超时与 Key 类的错误不吞——记下第一份，等另一位的调用收尾之后再交给主流程
+  let taken = 0
+  let fatal: { error: unknown } | null = null
+  const ask = async () => {
+    while (fatal === null && taken < line.length) {
+      const slot = line[taken++]!
+      try {
+        await emitDemoDelay(ctx)
+        await startAgentCard(ctx, slot.card.id) // 转为进行中；还在排队的往前挪一位
+        if (ctx.budget.limit - ctx.budget.used - 1 < RESERVE_FOR_ASSEMBLY) { await skipRole(ctx, slot.card); continue } // 给汇总留两次
+        const said = await ctx.brain.perspective({ text: ctx.messageText, language: ctx.lang, signal: ctx.signal, hooks: cardHooks(ctx, slot.card.id), budget: ctx.budget, brief: brief.brief, role: slot.role })
+        await updateCard(ctx.projectId, slot.card.id, (c) => { c.text = said.point; c.note = said.note; c.status = 'done'; endCall(c) })
+        slot.said = { role: slot.role, ...said }
+      } catch (e) {
+        await settleAgentCard(ctx, slot.card.id, e)
+        if (!optional(e)) fatal ??= { error: e }
+      }
     }
   }
-  return { brief: brief.brief, perspectives }
+  await Promise.all([ask(), ask()])
+  if (fatal) {
+    for (const slot of line) await settleAgentCard(ctx, slot.card.id, fatal.error) // 还没轮到的卡片跟着收尾：已停止，或失败
+    throw fatal.error
+  }
+  return { brief: brief.brief, perspectives: line.flatMap((s) => (s.said ? [s.said] : [])) } // 卡片与意见都按名单顺序：谁先说完不影响
 }
 
-/** 可以不计较的失败：回复不合法、额度用尽、模型通道出错（通道自己已经重试过、也试过备用通道）。其余一律往外抛。 */
+/** 可以不计较的失败：回复不合法、额度用尽，以及模型通道的限流、瞬时与排队超时（通道自己已经重试过、也试过备用通道）。
+ *  Key 类与配置类错误不在其列——照旧往外抛，由主流程切到演示模式。其余（停止、超时）一律往外抛。 */
 function optional(e: unknown): boolean
 ```
 
@@ -440,10 +466,13 @@ function optional(e: unknown): boolean
 | 情形 | 做法 |
 |---|---|
 | 开关关着 | `deliberate` 不执行，也没有汇总卡；规格那一次调用与现在逐字相同 |
-| 运行状态 | 第 2 步一开始写入"团队正在商量规格（第 2/8 步）"，写法与"生成代码（第 4/8 步）"相同：把具体的活动名传进步骤文案，步骤表不动。把步号写成 2 不改变控制流——这一步仍由"小于 3 就做规格"这一个条件进入。唯一的可见变化：停在这一步时，草稿记下的步数是 2 而不是 1；从草稿继续时仍然走进同一步 |
-| 额度 | `spare(budget, 2)`：这一位调用之后，剩余的额度还要够汇总调用一次加重试一次；不够就不请这一位，卡片标"失败"并写明原因。名单上限 4 与这个预留都写在代码里，各带一行注释 |
-| 调用钩子 | `cardHooks(ctx, card)`：在现有钩子之上，把排队的位置与重试也写在这张卡片上（第 5 批），把思路写在这张卡片上（第 6 批）。运行状态上的排队、重试、等待照旧写，顶栏的显示不变 |
-| 演示模式的节奏 | 每次演示调用之前照旧等一次卡片间隔（`DEMO_CARD_DELAY_MIN_MS` / `MAX_MS`），一次研讨六次调用，大约 3 到 9 秒 |
+| 一开始就是演示模式 | 没有配置 Key 时 `deliberate` 直接返回、不出卡片：这一次调用注定失败，由规格那一次调用触发切换，从第 2 步用演示数据重来。否则会留下一张注定失败的简报卡（实现时定下的，2026-12-17） |
+| 运行状态 | 第 2 步一开始写入"团队正在商量规格（第 2/8 步）"，研讨结束、规格那一次调用之前换成"正在写规格（第 2/8 步）"（开关关着时也写这一句）；写法与"生成代码（第 4/8 步）"相同：把具体的活动名传进步骤文案，步骤表不动。把步号写成 2 不改变控制流——这一步仍由"小于 3 就做规格"这一个条件进入。唯一的可见变化：停在这一步时，草稿记下的步数是 2 而不是 1；从草稿继续时仍然走进同一步 |
+| 额度 | 这一位调用之后，剩余的额度还要够汇总调用一次加重试一次；不够就不请这一位，卡片标"失败"并写明原因。名单上限 4 与这个预留都写在代码里，各带一行注释。检查紧挨着调用、中间没有等待：大脑在调用一开始就把这一次记进额度，所以另一位到这里时看到的是已经计过的数，两位同时过检查也不会一起超支（单元测试"额度只够再请一位"守着） |
+| 调用钩子 | `cardHooks(ctx, cardId)`：在现有钩子之上，把排队的位置、重试与实时思路写在这一张卡片上（简报、每一位角色、汇总卡都接）。运行状态上的排队、重试、等待照旧写，顶栏的显示不变 |
+| 调用结束 | 卡片转为完成、失败或已停止时，排队、重试与思路一并清掉：钩子都在调用返回之前报完，之后不会再改这张卡片 |
+| 不吞的错误 | 停止、超时与 Key 类的错误记下第一份，等另一位在途的调用也收尾之后才交给主流程；还没轮到的排队卡片跟着收尾——停止与超时是"已停止"，其余是"失败"并写明原因 |
+| 演示模式的节奏 | 每次演示调用之前照旧等一次卡片间隔（`DEMO_CARD_DELAY_MIN_MS` / `MAX_MS`）；两位同时请，一次研讨六次调用，大约 2 到 6 秒 |
 | 草稿里已有规格 | "从草稿继续"复用规格时不重新研讨，也不出新卡片（ADR-0015） |
 | 赛马 | 规格只出一份，研讨属于主过程，卡片上没有"属于哪一路"的标记 |
 | 失败时卡片上的文字 | 由服务端的文案给出，带下一步，不含内部信息——与其它卡片的失败文案相同 |
@@ -454,11 +483,13 @@ function optional(e: unknown): boolean
 |---|---|---|
 | 使用者点停止 | 进行中与排队中的卡片变成"已停止"；已经完成的内容保留 | 已完成的内容进草稿区（原因：已停止，停在第 2 步） |
 | 超出本次生成的时限 | 同上 | 进草稿区（原因：超时） |
-| 简报的回复不合法，或通道出错 | 简报卡"失败"，写明原因与下一步 | 不请任何人；规格照常产出 |
-| 某一位角色的回复不合法，或通道出错 | 那一张"失败" | 其余角色照常；汇总只处置有意见的角色 |
+| 简报的回复不合法，或通道出了可不计较的错（限流、瞬时、排队超时） | 简报卡"失败"，写明原因与下一步 | 不请任何人；规格照常产出 |
+| 某一位角色的回复不合法，或通道出了可不计较的错（限流、瞬时、排队超时） | 那一张"失败" | 其余角色照常；汇总只处置有意见的角色 |
+| 通道出了 Key 类或配置类的错（无效、额度用尽、模型不存在） | 不吞：照旧向上抛。两位同时请时，等另一位在途的调用也收尾之后才抛；还没轮到的排队卡片跟着"失败" | 由主流程按原有规则处理——先试备用通道，再切演示模式（符合"Key 类错误直接切备用通道或进演示模式"）；这样不会把"模型根本不可用"伪装成"规格照常产出" |
 | 额度不够 | 排在后面的角色卡"失败"，写明"调用次数快到上限，这一位没有请" | 规格照常产出；额度真的用尽时，规格那一次调用照旧报上限的说明 |
 | 模型不可用，备用通道接上 | 完成，与正常相同 | 备用通道在同一次调用里接上，规格与研讨照常产出 |
-| 模型不可用，切到演示模式 | 这一次的卡片"失败" | 平台先出"切到演示模式"的说明卡片，再从第 1 步重跑：出演示的研讨，是另一批卡片，带"演示"标记 |
+| 模型中途不可用，切到演示模式 | 这一次的卡片"失败" | 平台先出"切到演示模式"的说明卡片，再从第 2 步用演示数据重跑：出演示的研讨，是另一批卡片，带"演示"标记 |
+| 一开始就是演示模式（没有配置 Key） | 不出研讨的卡片 | 这一次模型调用注定失败，所以研讨这一段不先撞模型；由规格那一次调用触发切换，从第 2 步用演示数据重来——卡片全部带"演示"标记，没有切换说明，也没有注定失败的简报卡（实现时的出入，2026-12-17） |
 | 汇总不合法 | 汇总卡"完成"，只有一行"这次没有留下汇总" | 规格卡片照常出现 |
 | 规格或验证项不合法（重试一次后仍不合法） | 汇总卡"失败" | 进草稿区（不变量 2：产物不合格；与现在相同） |
 | 服务重启时正在研讨 | 已停止 | 进行中的运行照旧按"服务重启中断"进草稿区 |
@@ -476,7 +507,9 @@ function optional(e: unknown): boolean
 | `LIMIT_MODEL_CALLS_CONTINUE` | 4 | 9 |
 | `LIMIT_MODEL_CALLS_EDIT` | 3 | 不变 |
 | `LIMIT_PLATFORM_CONCURRENCY` | 2 | 不变 |
-| `LIMIT_RUN_SECONDS` | 480 | 不变（第 2 步变慢多少，接上真实模型后实测并记入交付说明） |
+| `LIMIT_RUN_SECONDS` | 480 | 不变（实测：研讨只多了约 5 秒，见 §3 的方案 A） |
+
+补记（2026-12-17，ADR-0029）：追加修改的上限后来从 3 提到 10——与研讨无关，是给自动修复与运行内的自动恢复留额度；见[草稿续做与自动恢复的设计](draft-recovery-design.md) §2.4。
 
 每次调用照常计入额度：简报与角色的调用也各占一次。
 
@@ -496,12 +529,13 @@ export interface CallHooks {
 
 | 规则 | 取值与做法 |
 |---|---|
-| 读哪个字段 | 流式回复里的 `reasoning_content`；没有时读 `reasoning`。字段名以真实通道为准，实现时用测试通道固化（产品需求 §10） |
-| 什么时候报 | 思考流或正文每来一段，到钩子最多每 500 毫秒报一次；时间用通道已经注入的时钟，测试里可以控制 |
+| 读哪个字段 | 流式回复增量里的 `reasoning_content`；没有时读 `reasoning`。【事实，2026-12-17 实测】GLM-5.3 的流式回复里就是 `delta.reasoning_content`；两种字段名都由单元测试固化 |
+| 思考档位决定有没有思路原文 | 【事实，2026-12-17 实测，GLM-5.3，同一句简单提问】思考档位 low 与 medium 下思考 token 都是 0——没有思考流；high 下是 256 个。平台默认 low（为了快，ADR-0003），所以思路行平时显示的是"正在写出 · 已写 N 字"；想看到思路原文，把 `MODEL_REASONING_EFFORT` 调到 high，代价是每次调用慢很多 |
+| 什么时候报 | 思考流或正文每来一段，到钩子最多每 500 毫秒报一次；时间用通道已经注入的时钟，测试里可以控制。第一段正文到了就立刻报一次，不等节流：状态及时从"思考"换到"写出" |
 | 报什么 | 思考阶段报最近 120 个字符；收到第一段正文后改为"正在写出"，报已收到的字数 |
-| 写在哪 | `cardHooks` 把它写在这张卡片上，这次只接研讨的三种卡片；界面只在"正在进行、且属于当前这次运行"的卡片上显示它。写代码、写计划、修复那几步的卡片是调用结束之后才创建的【事实】，思路行扩到那几步要先改成"先出卡片、再填内容"，列为 P2 |
-| 什么时候清空 | 每次调用结束时（成功、失败、重试、中止都算）报一次 null |
-| 开关 | `DELIBERATION_LIVE_THOUGHT=off` 时不采集，钩子不会被调用 |
+| 写在哪 | `cardHooks` 把它写在这张卡片上，这次只接研讨的三种卡片——简报、每一位角色、汇总（汇总卡就是规格那一次调用）；界面只在"正在进行、且属于当前这次运行"的卡片上显示它。写代码、写计划、修复那几步的卡片是调用结束之后才创建的【事实】，思路行扩到那几步要先改成"先出卡片、再填内容"，列为 P2 |
+| 什么时候清空 | 每次请求结束时（成功、失败、重试、中止都算）报一次 null |
+| 开关 | `DELIBERATION_LIVE_THOUGHT`，默认 `on`；设为 `off` 时钩子里没有这一个方法，通道不采集 |
 | 不进正文 | 思考流只用于上报，不拼进回复正文；回复正文与没有这个功能时逐字相同 |
 
 ### 5.6 演示大脑与预置项目
@@ -512,12 +546,14 @@ export interface CallHooks {
 
 **预置项目要单独补卡片。**【事实】预置项目不是经流水线回放的：服务第一次启动时，由场景记录直接拼出卡片序列、一次写入，中间没有等待。所以研讨的卡片不会自动出现在预置项目里——要在拼卡片的地方，在规格卡片之前补上简报、各位角色、汇总三种卡片，内容取场景记录。已经存在的预置项目是之前生成的，没有这些卡片，不补：它们是历史数据，补上去反而是伪造。
 
+【事实，第 8 批，2026-12-17】已补：`seedPresets` 在规格卡片之前写入简报卡（带名单）、名单上每位角色一张意见卡、汇总卡（带逐条处置），都标"演示"。端到端 `e2e-11` 断言五组发言卡片、第一组是简报、最后一组是汇总、带演示标记。在这次修改之前已经启动过的数据目录里，预置项目没有这些卡片，也不会补——预置只在数据目录里一个项目都没有时发生。
+
 ## 6. 存储与事件流
 
 | 内容 | 落在哪 | 走哪个事件 | 频率 |
 |---|---|---|---|
 | 研讨的卡片 | 项目文件里的卡片列表，与其它卡片相同 | `cards` | 一次研讨最多十几次卡片更新 |
-| 排队与重试（第 5 批） | 各自的卡片上；运行状态上照旧 | `cards`、`project` | 每次排队与重试各一次 |
+| 排队与重试 | 各自的卡片上；运行状态上照旧 | `cards`、`project` | 每次排队与重试各一次 |
 | 实时思路（P1） | 正在调用模型的那张卡片上 | `cards` | 等待期间每 500 毫秒最多一次 |
 
 - 不新增事件种类，不改事件流的约定：浏览器仍然只按 `id` 合并卡片、整体替换项目。
@@ -555,7 +591,8 @@ export interface CallHooks {
 |---|---|
 | 谁高亮 | 状态是进行中的卡片，头像旁有细环与转圈；这是全站唯一的持续动效，不新增 |
 | 进行中的文字 | 模型来源写"思考中…"，演示来源写"进行中…" |
-| 排队中 | 写"排队中 · 第 N 位"，warning 色，时钟图标 |
+| 排队中 | 写"排队中 · 第 N 位"，warning 色，时钟图标；还没轮到的角色卡与"正在等平台名额"的卡都用这一句 |
+| 重试中 | 与顶栏的等待说明同一句文案："重试中（第 n/max 次，s 秒后）"，warning 色，刷新图标；倒计时每秒走一格 |
 | 失败 | 写卡片上的原因与下一步，error 色；没有文字时写"这一步没有完成" |
 | 一位都没请 | 简报卡只有一段话，名单为空；汇总卡写"这次没有请人" |
 | 没有汇总 | 汇总卡只有一行"这次没有留下汇总" |
@@ -572,7 +609,7 @@ export interface CallHooks {
 | 卡片出现 | 与其它卡片相同的淡入上移（`animate-card-enter`） |
 | 高亮换人 | 细环是盖在头像上的一层，只切换透明度；用交叉淡入（`animate-fade-cross`），不改变布局 |
 | 状态变化 | 状态图标的交叉淡入，同一个关键帧 |
-| 思路行更新 | 文字包在一层里，内容一变就重新触发交叉淡入 |
+| 思路行更新 | 出现与换阶段（思考 → 写出）时交叉淡入；字数在变的时候不动——动效只用于状态变化，每半秒闪一次反而看不清（实现时定下的，2026-12-17） |
 | 减少动效 | 沿用全局的降级【事实】：三档时长归零、关键帧停用；卡片仍然逐条出现 |
 
 全部只动透明度与位移，时长只引用三个变量，不写毫秒数（[ADR-0016](../../adr/0016-ui-rules-as-checkable-values.md)）。
@@ -595,7 +632,7 @@ export interface CallHooks {
 
 界面文案在现有的两份词典里各加一组键：角色名与职位、三种卡片的标签与状态、四种处置、"这次没有请人""这次没有留下汇总"、如实说明、思路行与进度行。全文见产品需求 §5.8。
 
-服务端的步骤文案加两个键（中英各一份）："团队正在商量规格"，以及角色没有被请到时卡片上的那句说明。前者在第 2 步一开始作为具体的活动名传进步骤文案，得到"团队正在商量规格（第 2/8 步）"，写法与"生成代码（第 4/8 步）"相同；步骤表本身不动。【事实】现在新建运行时平台层写的是"正在理解你的想法（第 1/8 步）"，规格这次调用期间不再改。
+服务端的步骤文案加两个键（中英各一份）："团队正在商量规格"与"正在写规格"，以及角色没有被请到时卡片上的那句说明。前者在第 2 步一开始作为具体的活动名传进步骤文案，得到"团队正在商量规格（第 2/8 步）"，研讨结束、规格那一次调用之前换成后者，写法与"生成代码（第 4/8 步）"相同；步骤表本身不动。【事实】原来新建运行时平台层写的"正在理解你的想法（第 1/8 步）"会一直留到规格返回；实现时顺手改掉了，规格这次调用期间现在是"正在写规格（第 2/8 步）"，与界面设计 §9 一致。
 
 ### 7.6 无障碍
 
@@ -644,7 +681,7 @@ export interface CallHooks {
 
 | 对应什么 | 验什么 | 在哪一层 | 断言要点 |
 |---|---|---|---|
-| SC-16、BR-19 | 卡片的顺序 | 流水线单元测试 | 第 2 步先出简报卡（进行中）；简报完成后按名单出角色卡，一位结束再出下一位；然后是汇总卡；之后才有规格卡片 |
+| SC-16、BR-19 | 卡片的顺序 | 流水线单元测试 | 第 2 步先出简报卡（进行中）；简报完成后名单上的角色卡一起出现，前两位进行中、其余排队中，一位说完排队的顶上；然后是汇总卡；之后才有规格卡片 |
 | SC-17、BR-20 | 简报失败不致命 | 流水线单元测试 | 简报的回复不合法时不重试：简报卡"失败"，没有角色卡，规格与验证项照常产出 |
 | SC-17、BR-20 | 一位角色失败不致命 | 流水线单元测试 | 第二位的回复不合法：那一两张卡的状态正确，其余照常；处置里没有失败的那一位 |
 | SC-17、BR-20 | 停止 | 流水线单元测试 | 角色思考时停止：进行中的卡片"已停止"，运行进草稿区，停在第 2 步 |
@@ -654,9 +691,10 @@ export interface CallHooks {
 | SC-18 | 刷新一致 | 端到端 | 研讨进行中刷新：卡片的条数、状态与内容与刷新前一致 |
 | SC-19、BR-23 | 思考流不混入正文 | 模型通道单元测试 | 回放带思考片段的流：正文里没有思考的文字；钩子按间隔上报、结束时清空；没有思考片段时钩子不被调用；开关关掉时不采集 |
 | SC-19 | 思路行 | 端到端（测试通道） | 假的模型通道回放思考片段时，思路行出现在正在调用模型的那张卡片上，调用结束后消失 |
-| SC-20、BR-22 | 提示词是文件 | 单元测试 | 每个文件都能渲染；缺一个值就报错；每个角色的文件里写着它的名字与关心什么 |
+| SC-20、BR-22 | 提示词是文件 | 单元测试 | 十二份文件与五段规则都能渲染，渲染后不留占位符；缺一个值就报错；每个角色的文件里写着它的名字与关心什么；每份文件带上自己要的输出规则（要 JSON 的带 JSON 规则，写整份产物的两份不带它、带产物的规则） |
+| SC-18 | 预置项目里的研讨卡片 | 端到端（`e2e-11`） | 预置项目里规格卡片之前有简报、每位角色的意见与汇总，带演示标记 |
 | SC-21 | 减少动效、语言切换 | 端到端 | 打开"减少动效"后卡片仍然逐条出现，没有淡入与位移；切到英文后职位、状态、处置文字切换，角色名不变 |
-| BR-19 | 并发 | 流水线单元测试（第 5 批） | 两路并行时同时在途的调用不超过 2；停止时排队中的卡片一起变成"已停止" |
+| BR-19 | 并发 | 流水线单元测试"两位同时请""两位在说、两位排队时点停止" | 两路并行时同时在途的调用不超过 2；停止时排队中的卡片一起变成"已停止" |
 | ADR-0016 | 动效只引用变量 | 代码走查 | 新卡片与思路行的样式里没有毫秒数，没有新的持续动效 |
 | 产品需求 §6 的假设 | 研讨能否提高规格质量 | 真实模型，手工 | 同一批需求各跑开关开与关的版本，比较完成标准的条数与首次行为层验证的通过率；结果如实记入测试方案 |
 
@@ -674,10 +712,10 @@ export interface CallHooks {
 | B2 | `shared/types/platform.ts`、`server/agent/brain.ts`、`brain-model.ts`、`brain-demo.ts`、`server/agent/demo/scenarios.ts` | 角色与卡片的类型；大脑接口加两个方法；两种大脑各实现简报、意见，规格多返回汇总；三条场景各写一份中英研讨记录 | 大脑的单元测试：三种输出的校验与兜底；场景记录的单元测试 | 1 | B1（模型大脑要用 B1 的文件） |
 | B3 | `server/agent/pipeline.ts`、`labels.ts`、`server/config.ts`、`.env.example` | 编排函数、卡片上的钩子、出错时的收尾；第 2 步的状态文案；开关（默认关）与上限 | 流水线单元测试：顺序、简报失败、角色失败、停止、额度；开关关着时现有测试全部不变 | 1 | B1、B2 |
 | B4 | `app/components/stream/CardAgent.vue`、`AgentAvatar.vue`、`CardStream.vue` 与六种署名卡片、`app/i18n/` | 三种卡片、头像、图标（产品需求 §5.9 的三档）、签名、文案；开关默认打开 | 演示模式的端到端：顺序、演示标记、没有思路行、刷新一致、减少动效、语言切换。**演示模式下第一次看得见** | 1 | B3 |
-| B5 | `server/agent/pipeline.ts` | 名单上其余的卡片先出现、标"排队中"；两个工作者并行；排队与重试写在各自的卡片上 | 并发与停止的单元测试 | 0.5 | B4 |
-| B6 | `server/agent/model/gateway.ts`、`pipeline.ts`、`CardAgent.vue` | 读思考流、节流上报、卡片上的思路行；开关 `DELIBERATION_LIVE_THOUGHT` | 模型通道单元测试；测试通道的端到端 | 0.75 | B4 |
+| B5 | `server/agent/pipeline.ts`、`CardAgent.vue` | 名单上其余的卡片先出现、标"排队中"；两个工作者并行；排队与重试写在各自的卡片上 | 并发、额度、停止与 Key 类错误的单元测试；真实模型下走通（2026-12-17，**已做**） | 0.5 | B4 |
+| B6 | `server/agent/model/gateway.ts`、`pipeline.ts`、`CardAgent.vue`、`server/config.ts` | 读思考流、节流上报、卡片上的思路行；开关 `DELIBERATION_LIVE_THOUGHT` | 模型通道单元测试（四个用例）与流水线单元测试；**端到端没有覆盖**——假上游那个项目关着研讨，演示模式没有思考流（2026-12-17，**已做**） | 0.75 | B4 |
 | B7 | §12 的文档 | 更正六处"不做"，决策的状态，界面设计与架构设计的对应条目 | `npm run check:docs` 通过；§12 的表逐行落实 | 0.75 | 闸门通过 |
-| B8 | `server/agent/presets.ts`、`server/agent/prompts.ts` 与 `prompts/`、功能对照清单 | 预置项目补卡片；其余 5 份提示词与 4 段规则迁入文件；对照清单的数字；全量回归 | 类型检查、单元、端到端、构建、文档检查全绿 | 0.75 | B5、B6、B7 |
+| B8 | `server/agent/presets.ts`、`server/agent/prompts.ts` 与 `prompts/`、功能对照清单 | 预置项目补卡片；其余 5 份提示词与 4 段规则迁入文件；对照清单的数字；全量回归 | 类型检查、单元、端到端、构建、文档检查全绿（2026-12-17，**已做**：预置卡片由 `e2e-11` 验证；52 组提示词迁入前后逐字相同；之后代码树上的一次全量端到端 25 条里 24 条通过，唯一没过的是同时在开发的 `e2e-19`，与本批无关） | 0.75 | B5、B6、B7 |
 
 - 关键路径是 B1 → B2 → B3 → B4 → B5 与 B6 → B8，约 5 小时；B2 的前半（类型、演示数据、演示大脑）不依赖 B1，两条线同时做时约 4.5 小时，到第 4 批（演示模式下第一次看得见）约 3 小时。全部加起来约 6.25 小时的工作量。
 - B7 只依赖闸门通过，可以最早做。
@@ -703,7 +741,7 @@ export interface CallHooks {
 
 | 风险 | 对策 |
 |---|---|
-| 第 2 步变慢 | 三道防线：按需（可以一位都不请）、两路并行、名单上限 4。开关随时可以关。接上真实模型后实测，数字如实写进交付说明 |
+| 第 2 步变慢 | 三道防线：按需（可以一位都不请）、两路并行、名单上限 4。开关随时可以关。【事实，GLM-5.3 实测 2026-12-17】逐位调用时四位角色的研讨约 11 秒，两位并行后约 5 秒；从发送到规格卡片 25 到 29 秒，其中规格那一次调用占 16 到 19 秒 |
 | 意见空泛或互相重复 | 每个角色的文件给一个固定的问题，只提一条最重要的意见；长度截断；重复的由主助手在汇总时合并；闸门之后用真实模型抽验，不理想就改文件里的问题 |
 | 汇总的 JSON 变长、更容易写错 | 汇总段"可选、出错即置空"，不占用那一次重试；规格与验证项的校验不变。规格的调用本来就带接口的 JSON 模式（`MODEL_JSON_MODE`，默认开）——【事实，2026-12-17 实测，测的是修改判定的提示词、不是规格】同一条提示词，普通调用 6 次里 3 次输出的 JSON 不合法，JSON 模式 6 次全合法（[架构设计](architecture.md) §5.3）。JSON 模式只保证语法合法，字段对不对仍由校验结构把关 |
 | 打包工具不认那种导入 | 第 1 批的第一件事就验证；不认就退到运行时读盘并缓存的备选 |
@@ -745,7 +783,9 @@ export interface CallHooks {
 | 调用次数有上限 | `npm test`：流水线单元测试里"满额时调用次数不超过上限""额度只够汇总时不请人"的用例 |
 | 研讨不合法不致命 | `npm test`：大脑与流水线单元测试里"简报失败、规格照常通过、没有重试""一位角色失败、其余照常"的用例 |
 | 卡片的顺序与状态 | `npm test`：流水线单元测试的卡片序列断言；`npm run test:e2e` 里的研讨用例 |
-| 提示词是文件 | 打开 `server/agent/prompts/`：一次调用一个文件；`npm test` 里渲染每个文件的用例 |
+| 两位同时请、不超过并发上限 | `npm test`：流水线单元测试"两位同时请…同时在途的调用不超过两位""额度只够再请一位""两位在说、两位排队时点停止"；接上真实模型发一句话，简报之后四张意见卡一起出现，两张进行中、两张排队 |
+| 实时思路 | `npm test`：模型通道单元测试里"实时思路"的四个用例（阶段切换、节流与截断、字段兼容、中止时清空）与流水线的"实时思路写在这张卡片上"；接上真实模型看正在发言的卡片：有"正在写出 · 已写 N 字"一行，调用结束后消失。思路原文只在思考档位 high 下出现（见 §5.5） |
+| 提示词是文件 | 打开 `server/agent/prompts/`：一次调用一个文件，共十二份，另有五段共用的规则；`npm test` 里渲染每个文件的用例（缺一个值就报错） |
 | 思考流不混入正文 | `npm test`：模型通道单元测试 |
 | 落库位置 | 打开数据目录里的项目文件：研讨的卡片在卡片列表里；思路在正在进行的那张卡片上，调用结束后为空 |
 | 动效守规矩 | 走查新卡片与思路行的样式：时长只引用三个变量，没有新的持续动效 |

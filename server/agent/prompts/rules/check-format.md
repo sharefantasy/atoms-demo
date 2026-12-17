@@ -1,0 +1,5 @@
+- verification.checks 与 criteria 一一对应，条数相同、不能为空；每条格式：{"criterion": "与对应完成标准完全一致的文字", "kind": "interaction" 或 "persistence", "steps": [...]}。persistence 另有 "after": [...]（刷新之后再执行的期望）。
+- steps 的动作只有五种，每一项都是下面这样的对象、不是文字：{"type":"type","selector":"[data-test=...]","value":"..."}、{"type":"click","selector":"..."}、{"type":"press","selector":"...","key":"Enter"}、{"type":"expect","selector":"...","text":"...","count":N,"minCount":N 可选}、{"type":"wait","ms":N}。
+- expect 的数法：给了 text，count / minCount 数的是"包含这段文字的元素"（count 写 0 表示它不显示）；只给 count，数的是匹配选择器的元素总数。
+- type / click / press 作用于选择器匹配到的第一个元素：要操作或断言哪一条，就只准备这一条或最先添加它；不要点了第一条却断言另一条（实测：加了两条、点了第一条、断言的是第二条）。
+- 写完每条验证项自查一遍：expect 的期望要与前面 steps 造出的状态一致，同一份验证项里前后不矛盾——切换（toggle）了某一条，它的状态就变了：原本未完成的变成已完成，之后"已完成"筛选下它出现、"未完成"筛选下它不出现（实测："未完成"与"已完成"两条都期望被切换的那一条出现，应用没错、验证项自相矛盾）。

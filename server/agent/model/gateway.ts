@@ -2,12 +2,16 @@
 // 职责：把 OpenAI 兼容的流式对话接口包成一个 complete()；错误先分类再决定重不重试；绝不打印 Key 或 Authorization 头。
 // 与 Atoms 的取舍：Atoms 的重试与降级由人工介入；这里全部自动——重试 → 备用通道 → 由流水线切演示模式。
 
-import type { ModelStatus } from '../../../shared/types/platform'
+import type { ModelStatus, ThinkingState } from '../../../shared/types/platform'
 import type { Config } from '../../config'
 import { CallAbortedError, ModelError, classifyHttpError, isRetryable, toModelError } from './errors'
 
 // 合同约定从 gateway 取 ModelError；分类规则本体在 ./errors
 export { ModelError, CallAbortedError } from './errors'
+
+/** 实时思路的上报间隔与保留长度：等待期间每 500 毫秒最多写一次卡片，卡片上只留最近的一小段。 */
+const THOUGHT_INTERVAL_MS = 500
+const THOUGHT_TAIL_CHARS = 120
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant'
@@ -27,6 +31,8 @@ export interface CallHooks {
   onRetry(attempt: number, nextAt: string): void
   /** 正在等模型（重试退避）：开始等时报开始时间，结束报 null。 */
   onWait(startedAt: string | null): void
+  /** 模型输出时的实时情况；每次请求结束时报 null。可选：不传就不采集。 */
+  onThought?(state: ThinkingState | null): void
 }
 
 export interface CallOptions {
@@ -169,6 +175,7 @@ export function createGateway(config: Config, opts: GatewayOpts = {}): ModelGate
     signal: AbortSignal,
     timeoutSeconds: number,
     json = false,
+    onThought?: CallHooks['onThought'],
   ): Promise<{ content: string; finishReason: 'stop' | 'length' | null }> {
     const controller = new AbortController()
     const onAbort = () => controller.abort()
@@ -206,7 +213,7 @@ export function createGateway(config: Config, opts: GatewayOpts = {}): ModelGate
         throw classifyHttpError(res.status, text, parseRetryAfter(res.headers.get('Retry-After')))
       }
       if (!res.body) throw new ModelError('transient', '模型响应没有正文')
-      return await readSse(res.body, arm)
+      return await readSse(res.body, arm, onThought)
     } catch (e) {
       if (signal.aborted) throw new CallAbortedError()
       if (e instanceof ModelError) throw e
@@ -215,18 +222,30 @@ export function createGateway(config: Config, opts: GatewayOpts = {}): ModelGate
     } finally {
       clearTimeout(timer)
       signal.removeEventListener('abort', onAbort)
+      // 这一次请求结束了（成功、失败、重试、中止都算）：卡片上不留过期的思路
+      onThought?.(null)
     }
   }
 
   async function readSse(
     stream: ReadableStream<Uint8Array>,
     onChunk: () => void,
+    onThought?: CallHooks['onThought'],
   ): Promise<{ content: string; finishReason: 'stop' | 'length' | null }> {
     const reader = stream.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
     let content = ''
     let finish: 'stop' | 'length' | null = null
+    // 实时思路：思考流只用于上报，不拼进正文——回复与不采集时逐字相同；到钩子最多每 500 毫秒报一次
+    let phase: ThinkingState['phase'] = 'reasoning'
+    let tail = ''
+    let lastReportAt = -Infinity
+    const report = (force = false) => {
+      if (!onThought || (!force && now() - lastReportAt < THOUGHT_INTERVAL_MS)) return
+      lastReportAt = now()
+      onThought({ phase, tail, chars: content.length })
+    }
     for (;;) {
       const { done, value } = await reader.read()
       if (done) break
@@ -241,10 +260,25 @@ export function createGateway(config: Config, opts: GatewayOpts = {}): ModelGate
         if (payload === '[DONE]') continue
         try {
           const chunk = JSON.parse(payload) as {
-            choices?: { delta?: { content?: string }; finish_reason?: string }[]
+            choices?: {
+              delta?: { content?: string; reasoning_content?: string; reasoning?: string }
+              finish_reason?: string
+            }[]
           }
           const choice = chunk.choices?.[0]
-          if (typeof choice?.delta?.content === 'string') content += choice.delta.content
+          const delta = choice?.delta
+          if (typeof delta?.content === 'string' && delta.content) {
+            content += delta.content
+            // 收到第一段正文就从"思考"换到"写出"，并且立刻报一次，不等节流
+            const first = phase === 'reasoning'
+            phase = 'writing'
+            report(first)
+          }
+          const thought = delta?.reasoning_content ?? delta?.reasoning
+          if (typeof thought === 'string' && thought) {
+            tail = (tail + thought).slice(-THOUGHT_TAIL_CHARS)
+            report()
+          }
           if (choice?.finish_reason === 'stop' || choice?.finish_reason === 'length') {
             finish = choice.finish_reason
           }
@@ -274,7 +308,7 @@ export function createGateway(config: Config, opts: GatewayOpts = {}): ModelGate
     for (let attempt = 0; ; attempt++) {
       try {
         await respectInterval(signal)
-        const { content, finishReason } = await requestOnce(channel, messages, signal, timeoutSeconds, json)
+        const { content, finishReason } = await requestOnce(channel, messages, signal, timeoutSeconds, json, hooks.onThought)
         return { content, finishReason, channel: which }
       } catch (e) {
         if (signal.aborted) throw e

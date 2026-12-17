@@ -3,4 +3,4 @@
 输出 JSON：{"brief": "...", "roles": ["product", "design", "engineer", "verifier"]}
 - brief 是给使用者看的：一到三句话，先说你怎样理解这句话，再说请了谁、为什么。
 - roles 只列对这句话有用的人：需求很清楚时可以是空的数组 []；最多四位，不重复，按 product、design、engineer、verifier 的顺序写。
-{{jsonRule}}
+{{rules/json}}

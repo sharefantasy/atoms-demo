@@ -50,6 +50,14 @@ export interface PipelineTexts extends BuildCheckTexts, Omit<VerifyTexts, 'detai
   editCode: string
   autoRepair: string
   autoRepairDetail: string
+  /** 行为层验证不通过后的自动恢复（ADR-0029）：卡片上的说明。 */
+  autoRecoverDetail: string
+  /** 第 n 次自动修复（第一次仍叫"自动修复"，之后带次数）。 */
+  autoRepairRound: (n: number) => string
+  /** 恢复调用的判断写进卡片的一行。 */
+  diagnosisItem: (text: string) => string
+  verificationRevised: string
+  verificationRevisionRejected: string
   genCodeItem: (bytes: number) => string
   patchItem: (n: number) => string
   acceptanceTitle: string
@@ -65,9 +73,15 @@ export interface PipelineTexts extends BuildCheckTexts, Omit<VerifyTexts, 'detai
   runLimitItem: (n: number) => string
   draftTrimmed: string
   laneTitle: (index: 0 | 1) => string
+  implChoiceQuestion: string
+  implChoiceSingle: string
+  implChoiceDouble: string
+  sharedPlanNote: string
   verifyWaitActivity: string
   /** 第 2 步研讨期间运行状态上的活动名，拼成"团队正在商量规格（第 2/8 步）"。 */
   deliberating: string
+  /** 研讨之后、规格那一次调用期间的活动名，拼成"正在写规格（第 2/8 步）"。 */
+  writingSpec: string
   /** 研讨的卡片失败时写在那张卡片上的话：原因加下一步，不含内部信息（ADR-0023）。 */
   agentFailedContent: string
   agentFailedBudget: string
@@ -117,7 +131,12 @@ const zh: PipelineTexts = {
   genCode: '生成代码',
   editCode: '修改代码',
   autoRepair: '自动修复',
-  autoRepairDetail: '构建层检查没有通过，修一次再查一遍',
+  autoRepairDetail: '构建层检查没有通过，先判断是代码没做到还是验证项写错了，再修一次',
+  autoRecoverDetail: '行为层验证没有通过，先判断是代码没做到还是验证项写错了，再修一次',
+  autoRepairRound: (n) => `自动修复（第 ${n} 次）`,
+  diagnosisItem: (text) => `判断：${text}`,
+  verificationRevised: '验证项已修订：只改了步骤与定位方式，完成标准没有变。',
+  verificationRevisionRejected: '模型提出修订验证项，但改动了条数、顺序或对应的完成标准；没有采用，仍用原来的验证项。',
   genCodeItem: (bytes) => `index.html · ${bytes} 字节`,
   patchItem: (n) => `替换了 ${n} 处`,
   acceptanceTitle: '对照完成标准',
@@ -133,8 +152,13 @@ const zh: PipelineTexts = {
   runLimitItem: (n) => `超出本次生成的调用上限（${n} 次）`,
   draftTrimmed: '系统已清理：草稿数量达到上限',
   laneTitle: (index) => (index === 0 ? '第一路' : '第二路'),
+  implChoiceQuestion: '选中的这份计划怎么实施？',
+  implChoiceSingle: '单路直接实施',
+  implChoiceDouble: '两路赛马再比一次',
+  sharedPlanNote: '两路共用选中的计划，各自实现',
   verifyWaitActivity: '等待浏览器完成行为层验证',
   deliberating: '团队正在商量规格',
+  writingSpec: '正在写规格',
   agentFailedContent: '这一位的回复不合要求，没有采用。规格会照常写出；想重来一次，可以再发一遍。',
   agentFailedBudget: '这次生成的调用次数到了上限，这一位没有说上话。规格会照常写出；要商量得更充分，可以调高调用次数的上限。',
   agentFailedChannel: '模型通道这次没有回应，这一位没有说上话。规格会照常写出；稍后可以再试一次。',
@@ -183,7 +207,12 @@ const en: PipelineTexts = {
   genCode: 'Generating code',
   editCode: 'Applying changes',
   autoRepair: 'Auto-repair',
-  autoRepairDetail: 'The build check did not pass; fixing once and checking again',
+  autoRepairDetail: 'The build check did not pass; diagnosing whether the code or the verification steps are wrong, then fixing once',
+  autoRecoverDetail: 'Behaviour checks did not pass; diagnosing whether the code or the verification steps are wrong, then fixing once',
+  autoRepairRound: (n) => `Auto-repair (round ${n})`,
+  diagnosisItem: (text) => `Diagnosis: ${text}`,
+  verificationRevised: 'Verification steps revised: only the steps and selectors changed; the completion criteria are unchanged.',
+  verificationRevisionRejected: 'The model proposed a verification revision that changed the number, order or wording of the completion criteria; it was not applied and the original steps stay.',
   genCodeItem: (bytes) => `index.html · ${bytes} bytes`,
   patchItem: (n) => `Applied ${n} replacement${n === 1 ? '' : 's'}`,
   acceptanceTitle: 'Checking acceptance criteria',
@@ -199,8 +228,13 @@ const en: PipelineTexts = {
   runLimitItem: (n) => `Exceeded the model call limit for this generation (${n} calls)`,
   draftTrimmed: 'Cleaned up automatically: the draft limit was reached',
   laneTitle: (index) => (index === 0 ? 'Lane 1' : 'Lane 2'),
+  implChoiceQuestion: 'How should the chosen plan be built?',
+  implChoiceSingle: 'A single build',
+  implChoiceDouble: 'Race two builds',
+  sharedPlanNote: 'Both lanes build the chosen plan',
   verifyWaitActivity: 'Waiting for the browser to finish verification',
   deliberating: 'The team is discussing the spec',
+  writingSpec: 'Writing the spec',
   agentFailedContent: 'The reply did not meet the format, so it was not used. The spec is still written; to try again, send the message once more.',
   agentFailedBudget: 'This generation reached its call limit, so this one did not get to speak. The spec is still written; raise the call limit for a fuller discussion.',
   agentFailedChannel: 'The model channel did not answer this time, so this one did not get to speak. The spec is still written; you can try again later.',

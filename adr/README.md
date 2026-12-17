@@ -51,3 +51,6 @@ stateDiagram-v2
 | [ADR-0024](0024-deploy-as-docker-image.md) | 部署物是一个 Docker 镜像：开发机构建、整包送到服务器、compose 拉起；数据与密钥都在容器之外 | architecture | accepted（2026-12-17，试部署已走通） |
 | [ADR-0025](0025-one-command-deploy.md) | 一键部署与可持续部署：开发机上一条命令完成发布，配置全部来自环境变量，机器细节不入仓库 | architecture, process | accepted（2026-12-17） |
 | [ADR-0026](0026-product-positioning-and-competitive-framing.md) | 产品定位重述：自研启动的产品，Atoms 是主要竞品；固定三节改为优势、与竞品的差异、复查方式 | product, process | accepted（2026-12-17） |
+| [ADR-0027](0027-project-card-management.md) | 项目卡片管理：首页卡片可归档、可删除（确认 + 预置与运行中拒绝）、最近的项目可收起 | product, architecture | accepted（2026-12-17） |
+| [ADR-0028](0028-orthogonal-round-options.md) | 每轮正交选项：先计划与赛马改成每轮可组合的增强选项（含计划赛马），替代项目级三选一 | product, architecture | accepted（2026-12-17，免评审实施；设计见 round-options-design） |
+| [ADR-0029](0029-judged-recovery-and-auto-continue.md) | 不通过时先判断再恢复：验证项可以修订、完成标准不可以；运行内自动继续最多两轮；修订 ADR-0015 与 0021 的两处被否候选 | architecture, product | accepted（2026-12-17，所有者确认整体计划；设计见 draft-recovery-design） |

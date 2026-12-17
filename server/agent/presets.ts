@@ -113,8 +113,26 @@ async function replayScenario(
     return { id: `${project.id}-c${cardSeq}`, createdAt: iso(), runId: null, ...c } as Card
   }
 
+  // 预置项目不是经流水线回放的：研讨的三种卡片要在这里补上，内容取场景记录（团队研讨架构设计 §5.6）。
+  // 服务第一次启动时才预置；已经存在的预置项目是之前生成的，不补——那是历史数据
+  const team = scenario.team[lang]
   const cards: Card[] = [
     card({ kind: 'user', text: scenario.example[lang], mode: 'build', state: 'accepted' }),
+    card({ kind: 'agent', source: 'demo', status: 'done', role: 'main', part: 'brief', text: team.brief, invited: team.roles, queuePosition: null }),
+    ...team.roles.map((role) => {
+      const said = team.perspectives[role]
+      return card({
+        kind: 'agent',
+        source: 'demo',
+        status: 'done',
+        role,
+        part: 'perspective',
+        text: said?.point ?? '',
+        ...(said?.note ? { note: said.note } : {}),
+        queuePosition: null,
+      })
+    }),
+    card({ kind: 'agent', source: 'demo', status: 'done', role: 'main', part: 'assembly', text: team.assembly.summary, dispositions: team.assembly.dispositions, queuePosition: null }),
     card({
       kind: 'spec',
       source: 'demo',

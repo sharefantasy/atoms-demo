@@ -1,14 +1,23 @@
 import { describe, expect, it, vi } from 'vitest'
+import type { ThinkingState } from '../../shared/types/platform'
 import { createGateway } from '../../server/agent/model/gateway'
 import { CallAbortedError, ModelError } from '../../server/agent/model/errors'
 import { testConfig } from './agent-testkit'
 
 const noopHooks = { onQueue: () => undefined, onRetry: () => undefined, onWait: () => undefined }
 
-function sse(parts: { delta?: string; finish?: string | null }[]): ReadableStream<Uint8Array> {
+/** 一段流式回复：正文在 delta 里，思考流在 reasoning_content（alias 用来试另一个字段名 reasoning）。 */
+function sse(parts: { delta?: string; reasoning?: string; alias?: string; finish?: string | null }[]): ReadableStream<Uint8Array> {
   const lines =
     parts
-      .map((p) => `data: ${JSON.stringify({ choices: [{ delta: p.delta === undefined ? {} : { content: p.delta }, finish_reason: p.finish ?? null }] })}\n\n`)
+      .map((p) => {
+        const delta = {
+          ...(p.delta === undefined ? {} : { content: p.delta }),
+          ...(p.reasoning === undefined ? {} : { reasoning_content: p.reasoning }),
+          ...(p.alias === undefined ? {} : { reasoning: p.alias }),
+        }
+        return `data: ${JSON.stringify({ choices: [{ delta, finish_reason: p.finish ?? null }] })}\n\n`
+      })
       .join('') + 'data: [DONE]\n\n'
   return new ReadableStream<Uint8Array>({
     start(controller) {
@@ -18,7 +27,10 @@ function sse(parts: { delta?: string; finish?: string | null }[]): ReadableStrea
   })
 }
 
-function sseResponse(parts: { delta?: string; finish?: string | null }[] = [{ delta: 'ok', finish: 'stop' }], headers: Record<string, string> = {}): Response {
+function sseResponse(
+  parts: { delta?: string; reasoning?: string; alias?: string; finish?: string | null }[] = [{ delta: 'ok', finish: 'stop' }],
+  headers: Record<string, string> = {},
+): Response {
   return new Response(sse(parts), { status: 200, headers })
 }
 
@@ -265,6 +277,111 @@ describe('模型通道 gateway', () => {
     const gw = createGateway(testConfig(), { fetch: fetchFn })
     const result = await gw.complete([{ role: 'user', content: 'hi' }], { signal: new AbortController().signal, hooks: noopHooks })
     expect(result.finishReason).toBe('length')
+  })
+
+  it('实时思路：思考阶段报最近的一小段，收到正文后换成"写出"并报字数；思考流不拼进正文；请求结束报 null', async () => {
+    const fetchFn = fakeFetch(() =>
+      sseResponse([{ reasoning: '先想一下' }, { reasoning: '需求' }, { delta: '你' }, { delta: '好', finish: 'stop' }]),
+    )
+    // 时钟每读一次走 600 毫秒：每一次上报都过了节流间隔
+    let clock = 0
+    const seen: (ThinkingState | null)[] = []
+    const gw = createGateway(testConfig(), {
+      fetch: fetchFn,
+      now: () => (clock += 600),
+    })
+    const result = await gw.complete([{ role: 'user', content: 'hi' }], {
+      signal: new AbortController().signal,
+      hooks: { ...noopHooks, onThought: (state) => seen.push(state) },
+    })
+    expect(result.content).toBe('你好')
+    expect(seen).toEqual([
+      { phase: 'reasoning', tail: '先想一下', chars: 0 },
+      { phase: 'reasoning', tail: '先想一下需求', chars: 0 },
+      { phase: 'writing', tail: '先想一下需求', chars: 1 },
+      { phase: 'writing', tail: '先想一下需求', chars: 2 },
+      null,
+    ])
+  })
+
+  it('实时思路：500 毫秒内最多报一次，只留最近 120 个字符', async () => {
+    const long = '想'.repeat(80)
+    const fetchFn = fakeFetch(() => sseResponse([{ reasoning: long }, { reasoning: long }, { delta: '好', finish: 'stop' }]))
+    const seen: (ThinkingState | null)[] = []
+    const gw = createGateway(testConfig(), { fetch: fetchFn, now: () => 0 })
+    const result = await gw.complete([{ role: 'user', content: 'hi' }], {
+      signal: new AbortController().signal,
+      hooks: { ...noopHooks, onThought: (state) => seen.push(state) },
+    })
+    expect(result.content).toBe('好')
+    // 第二段思考被节流掉；第一段正文到了就立刻报一次，不等节流
+    expect(seen).toEqual([
+      { phase: 'reasoning', tail: long, chars: 0 },
+      { phase: 'writing', tail: '想'.repeat(120), chars: 1 },
+      null,
+    ])
+  })
+
+  it('实时思路：思考流在 reasoning 字段里也读得到；不传钩子就不采集，正文相同', async () => {
+    const parts = [{ alias: '换个字段名' }, { delta: '好', finish: 'stop' }] as const
+    const withHook: (ThinkingState | null)[] = []
+    const run = (onThought?: (state: ThinkingState | null) => void) =>
+      createGateway(testConfig(), { fetch: fakeFetch(() => sseResponse([...parts])) }).complete([{ role: 'user', content: 'hi' }], {
+        signal: new AbortController().signal,
+        hooks: { ...noopHooks, onThought },
+      })
+    const a = await run((state) => withHook.push(state))
+    const b = await run()
+    expect(a.content).toBe('好')
+    expect(b).toEqual(a)
+    expect(withHook).toEqual([
+      { phase: 'reasoning', tail: '换个字段名', chars: 0 },
+      { phase: 'writing', tail: '换个字段名', chars: 1 },
+      null,
+    ])
+  })
+
+  it('实时思路只来自思考流：只有正文、没有思考片段时不报思路原文，直接是"写出"', async () => {
+    const fetchFn = fakeFetch(() => sseResponse([{ delta: '你' }, { delta: '好', finish: 'stop' }]))
+    const seen: (ThinkingState | null)[] = []
+    const gw = createGateway(testConfig(), { fetch: fetchFn })
+    await gw.complete([{ role: 'user', content: 'hi' }], {
+      signal: new AbortController().signal,
+      hooks: { ...noopHooks, onThought: (state) => seen.push(state) },
+    })
+    // 第二段正文紧跟在第一段后面，被节流掉（500 毫秒内最多报一次）
+    expect(seen).toEqual([{ phase: 'writing', tail: '', chars: 1 }, null])
+  })
+
+  it('请求中止时也报一次 null：卡片上不留过期的思路', async () => {
+    const encoder = new TextEncoder()
+    const fetchFn = fakeFetch(
+      (_url, init) =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"reasoning_content":"想"}}]}\n\n'))
+              // 连接停住：只有被中止时才让读取失败
+              init.signal?.addEventListener('abort', () => controller.error(new DOMException('aborted', 'AbortError')), { once: true })
+            },
+          }),
+          { status: 200 },
+        ),
+    )
+    const controller = new AbortController()
+    const seen: (ThinkingState | null)[] = []
+    const gw = createGateway(testConfig({ callTimeoutSeconds: 30 }), { fetch: fetchFn })
+    const pending = gw.complete([{ role: 'user', content: 'hi' }], {
+      signal: controller.signal,
+      hooks: { ...noopHooks, onThought: (state) => seen.push(state) },
+    })
+    await vi.waitFor(() => expect(seen.length).toBe(1))
+    controller.abort()
+    await expect(pending).rejects.toBeInstanceOf(CallAbortedError)
+    expect(seen).toEqual([
+      { phase: 'reasoning', tail: '想', chars: 0 },
+      null,
+    ])
   })
 
   it('并发上限与排队位置：第二个调用先报位置，腾出名额后报 null', async () => {

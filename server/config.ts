@@ -16,6 +16,8 @@ export interface Limits {
   callsEdit: number
   callsPlan: number
   callsContinue: number
+  /** 运行内自动继续的轮数上限（ADR-0029）：构建层检查或行为层验证不通过时，先判断再恢复；0 为关闭。 */
+  autoRecoverRounds: number
   messageChars: number
   queueLength: number
   draftsKept: number
@@ -48,6 +50,8 @@ export interface Config {
   presetsEnabled: boolean
   /** 团队研讨（ADR-0023）：第 2 步规格之前，主助手写简报、被请到的角色各提一条意见。 */
   teamDeliberation: boolean
+  /** 研讨等模型时，把模型的思考流实时写在正在发言的那张卡片上（不增加调用）。 */
+  deliberationLiveThought: boolean
 }
 
 function str(env: Record<string, string | undefined>, key: string, fallback: string): string {
@@ -67,6 +71,15 @@ function bool(env: Record<string, string | undefined>, key: string, fallback: bo
   const raw = env[key]
   if (raw === undefined || raw.trim() === '') return fallback
   return ['1', 'true', 'yes', 'on'].includes(raw.trim().toLowerCase())
+}
+
+/** 0 到 10 的整数：与 num 的区别是 0 合法（表示关闭）。 */
+function rounds(env: Record<string, string | undefined>, key: string, fallback: number): number {
+  const raw = env[key]
+  if (raw === undefined || raw.trim() === '') return fallback
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n < 0 || n > 10) throw new Error(`环境变量 ${key} 必须是 0 到 10 的整数，收到：${raw}`)
+  return n
 }
 
 function effort(env: Record<string, string | undefined>, key: string, fallback: 'low' | 'high' | 'max'): 'low' | 'high' | 'max' {
@@ -128,10 +141,12 @@ export function loadConfig(source: Record<string, string | undefined> = process.
       retries: num(env, 'LIMIT_RETRIES', 3),
       // 三类运行的上限都留出了"构建层检查不通过后自动修复一次"的那一次调用（ADR-0021）；
       // 首次、Plan、继续三类另加五次给团队研讨——简报一次、角色最多四位（ADR-0023）。追加修改不研讨。
+      // 追加修改是 10（ADR-0029）：上限是护栏，正常的追加修改只用两次（判定、补丁），多出来的只给自动修复与自动恢复用。
       callsFirst: num(env, 'LIMIT_MODEL_CALLS_FIRST', 10),
-      callsEdit: num(env, 'LIMIT_MODEL_CALLS_EDIT', 3),
+      callsEdit: num(env, 'LIMIT_MODEL_CALLS_EDIT', 10),
       callsPlan: num(env, 'LIMIT_MODEL_CALLS_PLAN', 11),
       callsContinue: num(env, 'LIMIT_MODEL_CALLS_CONTINUE', 9),
+      autoRecoverRounds: rounds(env, 'AUTO_RECOVER_ROUNDS', 2),
       messageChars: num(env, 'LIMIT_MESSAGE_CHARS', 2000),
       queueLength: num(env, 'LIMIT_QUEUE_LENGTH', 5),
       draftsKept: num(env, 'LIMIT_DRAFTS_KEPT', 10),
@@ -144,6 +159,7 @@ export function loadConfig(source: Record<string, string | undefined> = process.
     },
     demoCardDelayMs: [num(env, 'DEMO_CARD_DELAY_MIN_MS', 500), num(env, 'DEMO_CARD_DELAY_MAX_MS', 1500)],
     presetsEnabled: bool(env, 'PRESETS_ENABLED', true),
-    teamDeliberation: bool(env, 'TEAM_DELIBERATION', false),
+    teamDeliberation: bool(env, 'TEAM_DELIBERATION', true),
+    deliberationLiveThought: bool(env, 'DELIBERATION_LIVE_THOUGHT', true),
   }
 }

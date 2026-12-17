@@ -290,18 +290,18 @@ stateDiagram-v2
 | 汇总卡的标签 | Alice · 主助手 · 汇总 | Alice · Assistant · Summary |
 | 角色卡的标签 | 意见 | Point |
 | 其它卡片的标签 | Alice · 规格（规格与变更规格两种卡片）· Alice · 有一个问题 · Alice · 计划 · Alice · 回答 · Dave · 工程 | Alice · Spec (spec and change-spec cards) · Alice · One question · Alice · Plan · Alice · Answer · Dave · Engineer |
-| 状态 | 思考中… · 排队中 · 第 N 位 · 完成 · 失败 · 已停止 | Thinking… · Queued · position N · Done · Failed · Stopped |
+| 状态 | 思考中… · 排队中 · 第 N 位 · 重试中（第 n/max 次，s 秒后）· 完成 · 失败 · 已停止 | Thinking… · Queued · position N · Retrying (attempt n of max, s s to go) · Done · Failed · Stopped |
 | 演示模式下进行中 | 进行中… | Working… |
 | 简报里的名单 | 请大家一起看： | Asking: |
 | 一位都没请 | 这次没有请人：需求很直接，我直接写了规格。 | Nobody was asked this time: the request is direct, so I wrote the spec myself. |
 | 没有留下汇总 | 这次没有留下汇总。 | No summary was recorded this time. |
 | 处置 | 采纳 · 部分采纳 · 写进"不做什么" · 未采纳 | Adopted · Partly adopted · Moved to not doing · Not adopted |
-| 如实说明（汇总卡底部） | {名单}各自调用了一次模型，按完成的先后出现。每位角色的提示词在仓库 server/agent/prompts/ 里。 | {names} each made one model call; they appear in the order they finished. Each role's prompt lives in server/agent/prompts/ in the repository. |
+| 如实说明（汇总卡底部） | 每位角色各自调用了一次模型。它们的提示词在仓库的 server/agent/prompts/ 里，可以打开看。 | Each role made one model call of its own. Their prompts are in server/agent/prompts/ in the repository. |
 | 运行状态（第 2 步） | 团队正在商量规格（第 2/8 步） | The team is reviewing the spec (step 2 of 8) |
 | 思路行 | 思路 · … | Thinking · … |
 | 进度行 | 正在写出 · 已写 {n} 字 | Writing · {n} characters so far |
 
-如实说明只用次要文字色，一行，不打断阅读；它在那里，是为了让看的人知道"这是几次真实的调用，提示词是公开的"。
+如实说明只用次要文字色，一行，不打断阅读；它在那里，是为了让看的人知道"这是几次真实的调用，提示词是公开的"。角色卡按名单顺序出现（两位同时请，不是按完成的先后），所以这一句不提先后。
 
 ### 5.9 图标
 
@@ -331,7 +331,7 @@ stateDiagram-v2
 
 ## 7. 与现行设计的关系
 
-方向已确认。下列条目在实现的文档同步一批里改完；改完之前它们保持原样。
+方向已确认。下列条目已于 2026-12-17 随实现改完（文档同步）；改之前的写法留在"现行条目"一列，便于对照。
 
 **要更正的六处"不做"：**
 
@@ -351,7 +351,7 @@ stateDiagram-v2
 | 身份标签 | [功能对照清单](atoms-feature-comparison.md) §2.4、[界面设计](ui-design.md) §13 | 头像与名字做；时间戳、`@` 点名仍不做 |
 | 强调色的用途 | [ADR-0016](../../adr/0016-ui-rules-as-checkable-values.md)、[界面设计](ui-design.md) §2 | 版本、选中与主按钮用 primary | 多一类：身份标记（头像、部位徽标）用 primary；说明性图标用次要文字色（§5.9） |
 | 对话流里的卡片 | [界面设计](ui-design.md) §4.4 | 十三类之外增加一类"角色发言"卡片（一次发言一张）；模型署名的卡片带头像 |
-| 运行状态文案 | [界面设计](ui-design.md) §9 | 团队正在商量规格（第 2/8 步），在第 2 步一开始写入。实现与这条设计原本就不一致：规格这次调用期间，界面显示的是新建运行时写的"正在理解你的想法（第 1/8 步）"【事实】 |
+| 运行状态文案 | [界面设计](ui-design.md) §9 | 团队正在商量规格（第 2/8 步），在第 2 步一开始写入；研讨结束、规格那一次调用之前换成"正在写规格（第 2/8 步）"。实现时顺手改掉了一处原有的不一致：规格这次调用期间，界面原来显示的是新建运行时写的"正在理解你的想法（第 1/8 步）"【事实】 |
 | 卡片种类、第 2 步的产物、场景记录的字段、环境变量与上限 | [架构设计](architecture.md) §5.1、§5.4、§8、§10 | 各加一处，详见架构设计 §12 |
 | 成功判据 | [产品设计](product-design.md) §9 | 15 条之外增加 SC-16 到 SC-21 |
 | 规则汇总 | [用例与流程细化](use-cases.md) §8 | BR-1 到 BR-18 之外增加 BR-19 到 BR-24（见架构设计 §9） |
@@ -390,6 +390,8 @@ stateDiagram-v2
 - B7 只依赖闸门通过，不必等实现，可以最早做。
 - 这是一项后置的亮点：时间不够时整项后置，不影响第一批能力的交付。
 
+实现进度（2026-12-17 晚）：B1 到 B8 已完成——开关默认打开，演示模式与真实模型下都看得到三种发言卡片；角色两位同时请，排队与重试写在各自的卡片上；实时思路默认打开（卡片上一行"正在写出 · 已写 N 字"，有思考流时是思路原文）；预置项目里也带着一轮研讨的卡片；每次模型调用的提示词都是 `server/agent/prompts/` 下的一个文件（共十二份，另有五段共用的规则），迁入前后 52 组提示词逐字相同。每批做完的标志与证据记在[架构设计](team-deliberation-architecture.md) §11；真实模型的样本与数字记在[交付说明](../delivery-note.md) §2。
+
 时间不够、又想保留这项能力时，按这个顺序砍，砍的是规模，不是闭环：
 
 1. 先砍 P2：计划阶段的研讨、追加修改时的研讨、验证角色自己写验证项。
@@ -410,7 +412,7 @@ stateDiagram-v2
 | 角色两路并行还是逐位 | 先逐位（B3），再两路并行（B5） | 随方案确认（2026-12-17） |
 | P2 的三项 | 本次不做 | 随方案确认（2026-12-17） |
 | 研讨能否提高规格的质量 | 假设；接真实模型后用同一批需求对比"有研讨 / 没研讨"的完成标准条数与首次验证通过率 | 未验证 |
-| 思考内容在模型接口里的字段名 | 流式回复的 `reasoning_content`（兼容 `reasoning`） | 事实待实测；实现时用测试通道固化 |
+| 思考内容在模型接口里的字段名 | 流式回复增量里的 `reasoning_content`（兼容 `reasoning`） | 【事实，2026-12-17 实测】GLM-5.3 就是 `reasoning_content`；单元测试固化了两种字段名。另测得：思考档位 low 与 medium 下同一句简单提问的思考 token 是 0，high 下是 256——平台默认 low，所以真实模型下思路行平时只有"正在写出 · 已写 N 字"，思路原文要调到 high 才有 |
 
 ## 11. 优势
 
