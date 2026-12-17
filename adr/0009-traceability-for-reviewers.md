@@ -2,13 +2,13 @@
 schema_version: adr/v1
 adr_id: ADR-0009
 title: "留痕面向评审：公开产物固定写优势、与 Atoms 的取舍、复查方式"
-status: accepted
+status: superseded
 created_at: "2026-12-16"
 decided_at: "2026-12-16"
 deciders: [范啟能]
 gate_receipt: "sha256:af0b5d80baac8afa7fb7fc39d94d2deabeff190243c8be8b23c7039580ad0bde"
 supersedes: []
-superseded_by: null
+superseded_by: [adr/0026-product-positioning-and-competitive-framing.md]
 scope: [process, product]
 evidence_refs:
   - path: docs/README.md

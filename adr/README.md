@@ -33,7 +33,7 @@ stateDiagram-v2
 | [ADR-0006](0006-process-sdlc-loop-and-repo-boundary.md) | 设计走 SDLC 开发闭环；本地流程状态与本地资料不入库；决策账本放在仓库 adr/ | process | accepted |
 | [ADR-0007](0007-ui-design-system.md) | 界面规范用 Tailwind CSS v4 + 语义令牌 + Reka UI；组件层默认 Nuxt UI v4 | design, architecture | accepted |
 | [ADR-0008](0008-v-model-sdd-two-delivery-processes.md) | 两个交付过程都按 V 型、以终为始推进；平台内的智能体按 SDD 交付 | product, process | accepted |
-| [ADR-0009](0009-traceability-for-reviewers.md) | 留痕面向评审：公开产物固定写优势、与 Atoms 的取舍、复查方式 | product, process | accepted |
+| [ADR-0009](0009-traceability-for-reviewers.md) | 留痕面向评审：公开产物固定写优势、与竞品的差异、复查方式 | product, process | superseded（被 ADR-0026 取代，如实三条等主张仍有效） |
 | [ADR-0010](0010-ui-languages-zh-en.md) | 界面提供中文、英文两套文案，默认中文 | product, design | accepted |
 | [ADR-0011](0011-draft-area-for-intermediate-states.md) | 未完成的中间态进草稿区，不进版本库；草稿可看、可继续、可丢弃，不能手动转正 | product | accepted |
 | [ADR-0012](0012-reviewer-docs-as-deliverables.md) | 写给评审人的文档是平台工程的交付物之一；每样交付物成对写出完成定义与检查方式 | product, process | accepted |
@@ -50,3 +50,4 @@ stateDiagram-v2
 | [ADR-0023](0023-two-layer-agent-and-prompt-files.md) | 双层智能体：主助手写简报、定名单并汇总，角色各调用一次且失败不致命；每次调用对应一个提示词文件 | architecture | accepted（2026-12-17 所有者确认方案） |
 | [ADR-0024](0024-deploy-as-docker-image.md) | 部署物是一个 Docker 镜像：开发机构建、整包送到服务器、compose 拉起；数据与密钥都在容器之外 | architecture | accepted（2026-12-17，试部署已走通） |
 | [ADR-0025](0025-one-command-deploy.md) | 一键部署与可持续部署：开发机上一条命令完成发布，配置全部来自环境变量，机器细节不入仓库 | architecture, process | accepted（2026-12-17） |
+| [ADR-0026](0026-product-positioning-and-competitive-framing.md) | 产品定位重述：自研启动的产品，Atoms 是主要竞品；固定三节改为优势、与竞品的差异、复查方式 | product, process | accepted（2026-12-17） |

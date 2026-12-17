@@ -54,12 +54,12 @@ for (const file of markdown) {
   }
 }
 
-// ---- 2. 固定三节：设计类文档以"优势、与 Atoms 的取舍、复查方式"三节结尾 ----
+// ---- 2. 固定三节：设计类文档以"优势、与竞品的差异、复查方式"三节结尾（ADR-0026） ----
 const designDocs = markdown.filter((f) => /^docs\/design\/[^/]+\.md$/.test(f) || f === 'docs/deliverables.md')
 for (const file of designDocs) {
   const headings = [...textOf(file).matchAll(/^## \d+\. (.+)$/gm)].map((m) => m[1].trim())
   const tail = headings.slice(-3).join(' / ')
-  if (tail !== '优势 / 与 Atoms 的取舍 / 复查方式') note(file, `结尾三节应是"优势 / 与 Atoms 的取舍 / 复查方式"，实际是：${tail || '（没有编号的二级标题）'}`)
+  if (tail !== '优势 / 与竞品的差异 / 复查方式') note(file, `结尾三节应是"优势 / 与竞品的差异 / 复查方式"（ADR-0026），实际是：${tail || '（没有编号的二级标题）'}`)
 }
 
 // ---- 3. 代码围栏成对；mermaid 块非空 ----
