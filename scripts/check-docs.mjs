@@ -101,9 +101,7 @@ for (const file of files) {
   } catch {
     continue
   }
-  // AGENTS.md 末尾由工具生成的路由段保持原样，不参与内部工具名的检查
-  const routingBlock = /<!-- weaver:routing:v1 begin[^>]*-->[\s\S]*?<!-- weaver:routing:v1 end -->/
-  if (file === 'AGENTS.md') text = text.replace(routingBlock, '')
+  // 内部工具名无条件拦截：公开仓库里任何文件都不携带（曾经的 AGENTS.md 路由块豁免已随该块一起移除）
   if (/weaver/i.test(text)) note(file, '出现了内部工具名')
   for (const [pattern, message] of rules) {
     const hit = text.match(pattern)
