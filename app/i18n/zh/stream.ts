@@ -92,6 +92,7 @@ export default {
   'stream.composer.send': '发送',
   'stream.composer.stop': '停止',
   'stream.composer.tooLong': '已经到字数上限。',
+  'stream.composer.note': '每一版都对照先写好的完成标准验收；验证不过的进草稿，不进版本列表。',
   'stream.queue.position': '排队中 · 第 {n} 位',
   'stream.queue.remove': '删除这条排队消息',
   'stream.scroll.bottom': '回到底部',

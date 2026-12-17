@@ -101,5 +101,7 @@ onMounted(resize)
         />
       </div>
     </div>
+
+    <p class="pt-1 text-xs text-muted">{{ t('stream.composer.note') }}</p>
   </div>
 </template>

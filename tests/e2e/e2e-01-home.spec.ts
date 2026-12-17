@@ -7,8 +7,8 @@ test('首页：输入框、示例、演示横幅与预置项目', async ({ page,
   await page.goto('/')
 
   // 默认中文：标题与输入框占位
-  await expect(page.getByText('把想法做成能跑的应用')).toBeVisible()
-  await expect(page.getByText('说一句话，智能体把它做出来，当场预览、继续修改。')).toBeVisible()
+  await expect(page.getByText('一句话交办，全程有交代')).toBeVisible()
+  await expect(page.getByText('你出想法，智能体来办，当场预览、继续修改。')).toBeVisible()
   const input = page.getByPlaceholder('描述你想要的应用…')
   await expect(input).toBeVisible()
   await input.fill('测试输入')

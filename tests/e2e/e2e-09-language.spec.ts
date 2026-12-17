@@ -7,18 +7,18 @@ test('语言切换：中文 → 英文 → 中文，卡片内容不丢', async (
   await page.goto('/')
 
   // 默认中文
-  await expect(page.getByText('把想法做成能跑的应用')).toBeVisible()
+  await expect(page.getByText('一句话交办，全程有交代')).toBeVisible()
 
   // 切到英文：首页文案全部切换
   await page.getByRole('button', { name: 'EN', exact: true }).click()
-  await expect(page.getByText('Bring your idea to life')).toBeVisible()
+  await expect(page.getByText('Hand it off in one sentence. Every step accounted for.')).toBeVisible()
   await expect(page.getByText('Recent projects')).toBeVisible()
   await expect(page.getByText('Try an example')).toBeVisible()
-  await expect(page.getByText('把想法做成能跑的应用')).toHaveCount(0)
+  await expect(page.getByText('一句话交办，全程有交代')).toHaveCount(0)
 
   // 刷新后保持英文
   await page.reload()
-  await expect(page.getByText('Bring your idea to life')).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByText('Hand it off in one sentence. Every step accounted for.')).toBeVisible({ timeout: 15_000 })
 
   // 打开一个预置项目（必须是带"预置示例"徽标的那张，别的项目可能同名）：
   // 界面是英文，卡片内容不丢（内容语言跟项目，还是中文）

@@ -3,8 +3,8 @@
 // counterpart in the docs and are written to match the same sentence pattern.
 export default {
   // Home
-  'home.title': 'Bring your idea to life',
-  'home.subtitle': 'Describe it in one sentence. The agent builds it. Preview it right here and keep refining.',
+  'home.title': 'Hand it off in one sentence. Every step accounted for.',
+  'home.subtitle': 'You describe the job. The agent handles it. Preview it right here and keep refining.',
   'home.placeholder': 'Describe the app you want…',
   'home.send': 'Send',
   'home.modeBuild': 'Build: build right away',

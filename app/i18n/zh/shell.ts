@@ -2,8 +2,8 @@
 // 文案逐字取自《界面设计》§9 与《限量、限流与演示数据》§3、§6；带 * 的条目文档没有给英文对应句，英文是按同一句式补写的。
 export default {
   // 首页
-  'home.title': '把想法做成能跑的应用',
-  'home.subtitle': '说一句话，智能体把它做出来，当场预览、继续修改。',
+  'home.title': '一句话交办，全程有交代',
+  'home.subtitle': '你出想法，智能体来办，当场预览、继续修改。',
   'home.placeholder': '描述你想要的应用…',
   'home.send': '发送',
   'home.modeBuild': 'Build：直接生成',

@@ -92,6 +92,7 @@ export default {
   'stream.composer.send': 'Send',
   'stream.composer.stop': 'Stop',
   'stream.composer.tooLong': 'Character limit reached.',
+  'stream.composer.note': 'Every version is accepted against criteria written before the code; whatever fails verification lands in drafts, never in the version list.',
   'stream.queue.position': 'Queued · position {n}',
   'stream.queue.remove': 'Remove this queued message',
   'stream.scroll.bottom': 'Scroll to latest',
