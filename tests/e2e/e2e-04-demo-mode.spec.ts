@@ -31,8 +31,8 @@ test('演示模式：横幅、演示标记、演示数据版本、汇报写明�
   expect(version?.source).toBe('demo')
   await expect(page.getByText('演示数据').first()).toBeVisible()
 
-  // 收尾汇报第一行
-  await expect(page.getByText('本次由内置的演示数据生成，没有经过模型。')).toBeVisible()
+  // 收尾汇报第一行（团队研讨的汇总卡也会带同一句演示说明，出现多处时任意一处可见即可）
+  await expect(page.getByText('本次由内置的演示数据生成，没有经过模型。').first()).toBeVisible()
 
   // 模型状态接口如实报告三态
   const statusRes = await request.get('/api/model-status')

@@ -178,24 +178,22 @@ export async function warmWorkspace(page: Page): Promise<void> {
   await expect(page.getByPlaceholder('描述你想要的应用…')).toBeVisible({ timeout: 15_000 })
 }
 
-/** 首页发送一句话（可选模式），等到跳进工作区。 */
+/** 首页发送一句话（可选本轮组合），等到跳进工作区。 */
 export async function sendFromHome(
   page: Page,
   text: string,
-  mode?: 'build' | 'plan' | 'race',
+  mode?: 'build' | 'plan' | 'race' | 'plan-race',
 ): Promise<void> {
   await expect(page).toHaveURL(/\/$|\/index|\/$/)
   await warmWorkspace(page)
   const input = page.getByPlaceholder('描述你想要的应用…')
   await expect(input).toBeVisible()
-  if (mode) await page.getByRole('button', { name: modeLabel(mode), exact: true }).click()
+  // 本轮选项是两个可同勾的复选框：先计划 / 赛马；都不勾即直接做（ADR-0028）
+  if (mode === 'plan' || mode === 'plan-race') await page.getByRole('checkbox', { name: '先计划' }).click()
+  if (mode === 'race' || mode === 'plan-race') await page.getByRole('checkbox', { name: '赛马' }).click()
   await input.fill(text)
   await page.getByRole('button', { name: '发送' }).click()
   await expect(page).toHaveURL(/\/p\//, { timeout: 15_000 })
-}
-
-function modeLabel(mode: 'build' | 'plan' | 'race'): string {
-  return mode === 'build' ? 'Build' : mode === 'plan' ? 'Plan' : 'Race'
 }
 
 // ---------- 假上游（e2e-15 专用） ----------

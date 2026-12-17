@@ -17,6 +17,13 @@ test('预置示例：Version 2 可预览、可交互', async ({ page, request })
   await expect(page.getByRole('link', { name: '首页' })).toBeVisible({ timeout: 15_000 })
   await expect(page.getByText('预置示例').first()).toBeVisible()
 
+  // 预置示例带着商量过的记录：规格之前是简报、三位被请到角色的意见与汇总（内容取自场景记录，带演示标记）
+  const agentGroups = page.getByRole('group', { name: /Alice · 主助手 · (简报|汇总)$| · 意见$/ })
+  await expect(agentGroups).toHaveCount(5)
+  await expect(agentGroups.first()).toHaveAttribute('aria-label', 'Alice · 主助手 · 简报')
+  await expect(agentGroups.last()).toHaveAttribute('aria-label', 'Alice · 主助手 · 汇总')
+  await expect(agentGroups.first().getByText('演示', { exact: true })).toBeVisible()
+
   // 版本入口：版本列表有 Version 1 与 Version 2，当前是 Version 2
   await page.getByRole('button', { name: '版本' }).click()
   await expect(page.getByText('Version 1').first()).toBeVisible({ timeout: 15_000 })

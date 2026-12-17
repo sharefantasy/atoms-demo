@@ -2,13 +2,14 @@
 // 工作区（S2 / S3 / S4 共用一个地址）：左侧过程、右侧预览；Plan 等待时右栏是计划面板，赛马时主区是 RaceView。
 // 状态全部来自落库的项目（useProject 的 SSE），刷新、直开链接落回同一状态（不变量 7）。
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { Card, PlanCard, QuestionCard, SpecCard, Version } from '#shared/types/platform'
+import type { Card, Mode, PlanCard, QuestionCard, SpecCard, Version } from '#shared/types/platform'
 import { useI18n } from '~/composables/useI18n'
 import { useModelStatus } from '~/composables/useModelStatus'
 import { useProject } from '~/composables/useProject'
 import { useProjectActions } from '~/composables/useProjectActions'
 import { apiErrorText, apiFetch } from '~/composables/useApiError'
 import { useArtifactUrl } from '~/composables/useArtifactUrl'
+import { withBase } from '~/utils/withBase'
 
 const route = useRoute()
 const projectId = String(route.params.id)
@@ -175,15 +176,22 @@ const composerReason = computed<string | null>(() => {
 // 跟进消息发送失败：原因写在输入卡片里，原文放回输入框
 const sendError = ref<string | null>(null)
 const composerRef = ref<{ restore: (text: string) => void } | null>(null)
+// 每轮可换的组合选项（ADR-0028）：同一页面会话里记住上一次的选择，跨轮不强制继承
+const followMode = ref<Mode>('build')
 
 async function onSend(text: string): Promise<void> {
   sendError.value = null
   try {
-    await actions.send(text)
+    await actions.send(text, followMode.value)
   } catch (err) {
     sendError.value = apiErrorText(err, t)
     composerRef.value?.restore(text)
   }
+}
+
+// 草稿卡片上"换个说法重新提"：把那句需求的原文放回输入框，改不改由用户定，不会自己发出去
+function prefillComposer(text: string): void {
+  composerRef.value?.restore(text)
 }
 
 async function onStop(): Promise<void> {
@@ -238,7 +246,7 @@ function confirmExport(): void {
   const version = exportTarget.value
   exportOpen.value = false
   if (!version) return
-  const url = `/api/projects/${encodeURIComponent(projectId)}/export?versionId=${encodeURIComponent(version.id)}`
+  const url = withBase(`/api/projects/${encodeURIComponent(projectId)}/export?versionId=${encodeURIComponent(version.id)}`)
   const anchor = document.createElement('a')
   anchor.href = url
   anchor.download = ''
@@ -247,7 +255,7 @@ function confirmExport(): void {
   anchor.remove()
 }
 
-// 运行中叠加的等待说明：重试 / 等模型 / 排队（§4.7、limits §3）
+// 运行中叠加的等待说明：重试 / 等模型 / 排队 / 等浏览器验证（§4.7、limits §3）；恒为一行
 const waitLine = computed<string | null>(() => {
   const state = run.value
   if (!state) return null
@@ -260,6 +268,8 @@ const waitLine = computed<string | null>(() => {
     return t('shell.modelWait', { s: seconds, max: state.modelWait.limitSeconds })
   }
   if (state.queuePosition !== null) return t('shell.queueWait', { n: state.queuePosition })
+  // 行为层验证在浏览器里执行：页面关掉或切到后台会等不到结果，所以说清楚（ADR-0029）
+  if (state.waitingFor === 'verification') return t('shell.verifyWait')
   return null
 })
 
@@ -274,11 +284,14 @@ function onZoom(laneId: string): void {
   zoomOpen.value = true
 }
 
-const modeLabel = computed(() => {
-  const projectValue = project.value
-  if (!projectValue) return ''
-  return projectValue.mode === 'build' ? 'Build' : projectValue.mode === 'plan' ? 'Plan' : 'Race'
-})
+// 顶栏的模式徽标：最近一轮用的组合（ADR-0028），四种取值与首页、用户消息上的徽标是同一套文字，随界面语言变。
+const MODE_LABEL: Record<Mode, string> = {
+  build: 'home.modeLabelBuild',
+  plan: 'home.modeLabelPlan',
+  race: 'home.modeLabelRace',
+  'plan-race': 'home.modeLabelPlanRace',
+}
+const modeLabel = computed(() => (project.value ? t(MODE_LABEL[project.value.mode]) : ''))
 </script>
 
 <template>
@@ -376,9 +389,12 @@ const modeLabel = computed(() => {
           :cards="mainCards"
           :language="project.language"
           :connection-lost="loaded && !connected"
+          :current-run-id="project.run?.id ?? null"
+          :drafts="project.drafts"
           class="min-h-0 grow"
           @preview-draft="previewDraft"
           @back-to-current="backToCurrent"
+          @prefill="prefillComposer"
         />
 
         <div class="flex-none">
@@ -387,6 +403,7 @@ const modeLabel = computed(() => {
           <QueueStrip :project-id="projectId" :items="queue" />
           <Composer
             ref="composerRef"
+            v-model:mode="followMode"
             :disabled="composerDisabled"
             :reason="composerReason"
             :running="composerRunning"

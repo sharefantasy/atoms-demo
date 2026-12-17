@@ -33,7 +33,7 @@ async function decide(decision: 'approve' | 'decline') {
 <template>
   <div class="card-enter rounded-lg border border-default bg-elevated p-3">
     <div class="mb-2 flex items-center gap-2">
-      <span class="text-xs text-muted">{{ t('stream.role.plan') }}</span>
+      <StreamAgentSignature role="main" part="plan" />
       <UBadge class="rounded-2xl" v-if="card.source === 'demo'" variant="outline" color="warning" size="md">{{ t('stream.badge.demo') }}</UBadge>
       <span class="ml-auto inline-flex items-center gap-1 text-xs font-medium" :class="statusClass">
         <UIcon
@@ -75,7 +75,8 @@ async function decide(decision: 'approve' | 'decline') {
       </div>
     </div>
 
-    <template v-if="card.status === 'waiting'">
+    <!-- 批准与拒绝只在主对话的计划卡上；赛马里带 laneId 的计划卡由赛马视图负责选择 -->
+    <template v-if="card.status === 'waiting' && !card.laneId">
       <p v-if="connectionLost" class="mt-3 flex items-center gap-1.5 text-xs text-warning">
         <UIcon name="i-lucide-triangle-alert" class="size-3.5 shrink-0" />{{ t('stream.plan.reconnecting') }}
       </p>

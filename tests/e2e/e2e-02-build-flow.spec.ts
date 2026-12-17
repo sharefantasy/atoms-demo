@@ -29,7 +29,7 @@ test('Build 主流程：卡片顺序、沙箱加任务、刷新仍在、汇报�
   expect(verify?.items.every((i) => i.passed)).toBe(true)
 
   // ---- 界面上各卡片按序出现 ----
-  await expect(page.getByText('负责人 · 规格')).toBeVisible()
+  await expect(page.getByText('Alice · 主助手 · 规格')).toBeVisible()
   await expect(page.getByText('构建层检查')).toBeVisible()
   await expect(page.getByText('行为层验证')).toBeVisible()
   await expect(page.getByText('Version 1').first()).toBeVisible()

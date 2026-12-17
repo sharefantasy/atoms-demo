@@ -3,7 +3,8 @@
 
 import type { PerspectiveRole, TeamRole } from '../team'
 
-export type Mode = 'build' | 'plan' | 'race'
+/** 每轮的组合：直接做 / 先计划 / 赛马 / 计划赛马（先计划 × 两路，ADR-0028）。 */
+export type Mode = 'build' | 'plan' | 'race' | 'plan-race'
 export type Language = 'zh' | 'en'
 /** 来源：模型生成，或内置的演示数据。演示数据在界面上必须带"演示"标记（不变量 6）。 */
 export type Source = 'model' | 'demo'
@@ -58,12 +59,16 @@ export interface ChangeSpecCard extends CardBase {
   changes: string[]
   /** 这一次修改新增或影响的完成标准。 */
   criteria: string[]
+  /** 判定同时给出的补丁，随卡片持久化：等待批准期间或运行中途重启后，恢复的运行不必再问一次模型（界面不渲染）。 */
+  patch?: { find: string; replace: string }[]
 }
 
 export interface QuestionCard extends CardBase {
   kind: 'question'
   source: Source
   status: 'waiting' | 'answered' | 'skipped'
+  /** 平台合成的问题（比如计划赛马确认后的"怎么实施？"），模型不参与（ADR-0028）。 */
+  purpose?: 'impl-choice'
   question: string
   options: { id: string; label: string }[]
   answerId: string | null
@@ -268,6 +273,8 @@ export interface QueueItem {
   id: string
   text: string
   createdAt: string
+  /** 排队消息携带的本轮组合；缺省沿用项目当前值（ADR-0028）。 */
+  mode?: Mode
 }
 
 /** 一次运行的当前状态。进行中或等待用户（回答、批准）或等待浏览器（行为层验证）。 */
@@ -321,6 +328,8 @@ export interface RunState {
   artifactRef: string | null
   /** 第 6 步交给浏览器执行的验证项。 */
   verificationPlan: VerificationPlan | null
+  /** 这一次运行里第几次等待验证：自动恢复之后会重新验证，浏览器靠它区分做过的目标（ADR-0029）。 */
+  verifyAttempt?: number
 }
 
 export interface LaneState {
@@ -347,9 +356,15 @@ export interface LaneState {
 
 export interface RaceState {
   status: 'racing' | 'choosing' | 'nonePassed'
+  /** 赛的是什么：两份实现（现行赛马，缺省）或两份计划（计划赛马，ADR-0028）。 */
+  stage?: 'build' | 'plans'
+  /** 编辑赛马（ADR-0028）：两路赛的是同一句修改的两个补丁实现，规格是变更规格卡。 */
+  edit?: boolean
   startedAt: string
   messageCardId: string
   specCardId: string
+  /** 计划赛马选中后，实施赛马的两路共用这份计划，不再各自重新规划。 */
+  sharedPlanCardId?: string | null
   lanes: LaneState[]
   selectedLaneId: string | null
 }
@@ -360,6 +375,8 @@ export interface Project {
   name: string
   mode: Mode
   preset: boolean
+  /** 归档的项目不进"最近的项目"，进"已归档"分组（ADR-0026）。旧数据没有这个字段，按未归档处理。 */
+  archived?: boolean
   /** 叙述用的语言，跟第一句话走（BR-16）。 */
   language: Language
   createdAt: string
@@ -379,6 +396,7 @@ export interface ProjectSummary {
   name: string
   mode: Mode
   preset: boolean
+  archived: boolean
   createdAt: string
   updatedAt: string
   currentVersionNumber: number | null
@@ -427,6 +445,8 @@ export interface VerificationReport {
   rendered: boolean
   errors: string[]
   results: VerificationResult[]
+  /** 浏览器端中止了（沙箱不可用、动作超时）：没执行到的验证项逐条写明原因；服务端照此进草稿，不自动恢复（ADR-0029）。 */
+  aborted?: boolean
 }
 
 /** 事件流推给浏览器的一次变化：项目本身（不含卡片）或若干张卡片的新版本。 */

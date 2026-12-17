@@ -40,6 +40,8 @@ export interface Store {
   copyArtifact(fromRef: string, toRef: string): Promise<void>
   /** 删除一个生成物（丢弃草稿时用）；契约之外补充的方法。 */
   deleteArtifact(ref: string): Promise<void>
+  /** 删除整个项目：对话、版本、草稿、生成物与应用数据随项目文件一并删除（ADR-0026）；契约之外补充的方法。 */
+  delete(id: string): Promise<void>
   getAppData(id: string, key: string): Promise<string | null>
   listAppData(id: string, prefix: string): Promise<Record<string, string>>
   setAppData(id: string, key: string, value: string): Promise<void>
@@ -72,6 +74,7 @@ export function createStore(config: Config, opts?: { now?: () => number }): Stor
       name: p.name,
       mode: p.mode,
       preset: p.preset,
+      archived: p.archived === true,
       createdAt: p.createdAt,
       updatedAt: p.updatedAt,
       currentVersionNumber: current?.number ?? null,
@@ -84,7 +87,11 @@ export function createStore(config: Config, opts?: { now?: () => number }): Stor
   function listSummaries(): ProjectSummary[] {
     return [...cache.values()]
       .map(summaryOf)
-      .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
+      // 自己的项目在前、预置示例垫底（示例不该挤占"最近的项目"）；两组内部都按更新时间倒序
+      .sort((a, b) => {
+        if (a.preset !== b.preset) return a.preset ? 1 : -1
+        return a.updatedAt < b.updatedAt ? 1 : -1
+      })
   }
 
   async function writeFileAtomic(path: string, content: string): Promise<void> {
@@ -254,6 +261,12 @@ export function createStore(config: Config, opts?: { now?: () => number }): Stor
         delete owner.blobs[ref]
         await persist(owner)
       })
+    },
+
+    async delete(id) {
+      cache.delete(id)
+      await rm(projectPath(id), { force: true })
+      await writeFileAtomic(join(dir, 'index.json'), JSON.stringify(listSummaries()))
     },
 
     async getAppData(id, key) {

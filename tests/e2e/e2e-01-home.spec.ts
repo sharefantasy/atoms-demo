@@ -15,10 +15,12 @@ test('首页：输入框、示例、演示横幅与预置项目', async ({ page,
   await expect(input).toHaveValue('测试输入')
   await input.fill('')
 
-  // 模式切换三段可见（默认选中 Build 的样式断言等应用实现后核对，这里先断言三段都在）
-  for (const m of ['Build', 'Plan', 'Race']) {
-    await expect(page.getByRole('button', { name: m, exact: true })).toBeVisible()
+  // 本轮选项：先计划与赛马是两个可同勾的复选框，默认都不勾（= 直接做，ADR-0028）
+  for (const m of ['先计划', '赛马']) {
+    await expect(page.getByRole('checkbox', { name: m })).toBeVisible()
+    await expect(page.getByRole('checkbox', { name: m })).not.toBeChecked()
   }
+  await expect(page.getByText('两个都不勾，就是直接做')).toBeVisible()
 
   // 演示模式：顶栏状态与提示条（本服务没有配置 Key）
   await expect(page.getByText('模型：不可用 · 演示模式')).toBeVisible()
@@ -46,7 +48,8 @@ test('首页：输入框、示例、演示横幅与预置项目', async ({ page,
     expect(p.currentVersionNumber).toBe(2)
   }
   for (const name of [nameOf(examples.todo), nameOf(examples.pomodoro), nameOf(examples.habit)]) {
-    await expect(page.getByText(name, { exact: true })).toBeVisible()
+    // 断言锚在预置卡片上：并发跑的其他用例可能刚建出同名项目，裸按名字找会撞出严格模式冲突
+    await expect(page.locator('a').filter({ hasText: '预置示例' }).filter({ hasText: name })).toBeVisible()
   }
   await expect(page.getByText('预置示例').first()).toBeVisible()
 })

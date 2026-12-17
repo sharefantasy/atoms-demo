@@ -69,7 +69,7 @@ export async function createDemoBrain(): Promise<Brain | null> {
         spec: scenario.spec[input.language],
         verification: scenario.verification,
       }
-      if (input.mode === 'plan') out.question = scenario.question[input.language]
+      if (input.mode === 'plan' || input.mode === 'plan-race') out.question = scenario.question[input.language]
       // 流水线带上了简报，说明这次有研讨：汇总一并交回
       if (input.brief !== undefined) out.assembly = scenario.team[input.language].assembly
       if (fallback) out.fallbackNotice = first.spec[input.language].title
@@ -105,7 +105,8 @@ export async function createDemoBrain(): Promise<Brain | null> {
         changes: hit.changeSpec[input.language].changes,
         criteria: hit.criteria,
         verification: hit.verification,
-        patch: hit.patch,
+        // 编辑赛马的第二路用变体补丁，两路才有可比较的差别；没有变体时两路相同（并列就不标 best，BR-9）
+        patch: input.raceLane === 1 && hit.racePatch ? hit.racePatch : hit.patch,
         report: hit.report[input.language],
       }
     },

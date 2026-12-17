@@ -18,7 +18,7 @@ async function removeQueued(itemId: string) {
 </script>
 
 <template>
-  <div v-if="items.length" class="flex flex-col gap-1 px-4 pb-1" role="list">
+  <div v-if="items.length" class="flex flex-col gap-1 px-4 pb-1" role="list" data-test="queue-strip">
     <div
       v-for="(item, i) in items"
       :key="item.id"

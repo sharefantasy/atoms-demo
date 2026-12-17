@@ -28,7 +28,7 @@ const statusClass = computed(() =>
 <template>
   <div class="card-enter rounded-lg border border-default bg-elevated p-3">
     <div class="mb-2 flex items-center gap-2">
-      <span class="text-xs text-muted">{{ t('stream.role.engineer') }}</span>
+      <StreamAgentSignature role="engineer" />
       <UBadge class="rounded-2xl" v-if="card.source === 'demo'" variant="outline" color="warning" size="md">{{ t('stream.badge.demo') }}</UBadge>
       <span class="ml-auto inline-flex items-center gap-1 text-xs font-medium" :class="statusClass">
         <UIcon :key="card.status" :name="statusIcon" class="xfade size-3.5 shrink-0" :class="card.status === 'running' ? 'animate-spin motion-reduce:animate-none' : ''" />{{ statusText }}

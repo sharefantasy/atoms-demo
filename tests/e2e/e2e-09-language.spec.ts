@@ -24,7 +24,7 @@ test('语言切换：中文 → 英文 → 中文，卡片内容不丢', async (
   // 界面是英文，卡片内容不丢（内容语言跟项目，还是中文）
   await presetCard(page, /待办清单/).click()
   await expect(page.getByRole('link', { name: 'Home' })).toBeVisible({ timeout: 15_000 })
-  await expect(page.getByText('Lead · Spec').first()).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByText('Alice · Assistant · Spec').first()).toBeVisible({ timeout: 15_000 })
   await expect(page.getByText('Demo').first()).toBeVisible()
   // 卡片内容还是中文
   await expect(page.getByText('做一个单页待办清单：能添加任务、勾选完成、删除任务，数据保存在预览环境里，刷新后不丢。')).toBeVisible()
@@ -35,6 +35,6 @@ test('语言切换：中文 → 英文 → 中文，卡片内容不丢', async (
   // 切回中文
   await page.getByRole('button', { name: '中文' }).click()
   await expect(page.getByRole('link', { name: '首页' })).toBeVisible()
-  await expect(page.getByText('负责人 · 规格').first()).toBeVisible({ timeout: 15_000 })
-  await expect(page.getByText('Lead · Spec')).toHaveCount(0)
+  await expect(page.getByText('Alice · 主助手 · 规格').first()).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByText('Assistant · Spec')).toHaveCount(0)
 })

@@ -38,6 +38,21 @@ const abortableSleep = (ms: number, signal: AbortSignal) =>
 
 type Responses = Partial<Record<PromptKind, Reply>>
 
+// 实测（2026-12-17）：提示词里写了不要用 localStorage，模型仍然会写；构建层检查拦下后修法是机械的
+const STORAGE_HTML = GOOD_HTML.replace(
+  '<script>const x = 1</script>',
+  "<script>const x = JSON.parse(localStorage.getItem('k') || '[]')</script>",
+)
+const FIX_STORAGE_PATCH = JSON.stringify({
+  patch: [{ find: "JSON.parse(localStorage.getItem('k') || '[]')", replace: "JSON.parse('[]')" }],
+})
+// 带一段可以原样替换的注释：补丁每次都命中，却什么都没修——检查会一直不通过
+const KEEP_HTML = STORAGE_HTML.replace('<body data-test="app">', '<body data-test="app"><!-- keep -->')
+const KEEP_PATCH = JSON.stringify({
+  diagnosis: '代码直接读了 localStorage，没有走存储桥',
+  patch: [{ find: '<!-- keep -->', replace: '<!-- keep -->' }],
+})
+
 async function setup(responses: Responses, opts: { limits?: Record<string, number> } = {}) {
   const store = new MemStore()
   const tracker = settleTracker()
@@ -59,6 +74,7 @@ async function submitVerification(
   results: { criterion: string; kind: 'interaction' | 'persistence'; passed: boolean; error?: string }[] = [],
   rendered = true,
   errors: string[] = [],
+  aborted = false,
 ): Promise<void> {
   const project = await store.get(projectId)
   const runId =
@@ -69,6 +85,7 @@ async function submitVerification(
     rendered,
     errors,
     results: results.map((r) => ({ criterion: r.criterion, kind: r.kind, passed: r.passed, error: r.error ?? '' })),
+    ...(aborted ? { aborted: true } : {}),
   }
   await pipeline.submitVerification(projectId, report)
 }
@@ -192,8 +209,8 @@ describe('流水线：Plan 审批', () => {
 })
 
 /** 先走到 Version 1，供跟进消息的用例使用。 */
-async function withVersion(responses: Responses) {
-  const setup_ = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML, ...responses })
+async function withVersion(responses: Responses, opts: { limits?: Record<string, number> } = {}) {
+  const setup_ = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML, ...responses }, opts)
   const { projectId } = await startRun(setup_.store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
   const settled = setup_.tracker.waitNext()
   const done = setup_.pipeline.start(projectId)
@@ -245,17 +262,61 @@ describe('流水线：跟进消息（ADR-0014）', () => {
     expect(gw.callsOf.editDecide).toBe(1)
     expect(gw.callsOf.patch).toBe(1)
   })
+
+  it('跟进轮先计划：变更计划等待批准，批准后打补丁出 Version 2', async () => {
+    const { store, pipeline, projectId } = await withVersion({ editDecide: EDIT_CHANGE_JSON, patch: PATCH_JSON })
+    await addRun(store, projectId, { text: '加一个筛选', mode: 'plan', kind: 'edit' })
+    await pipeline.start(projectId) // 挂在批准上时返回
+
+    const p = await store.get(projectId)
+    // 变更规格与变更计划都出了，运行挂在批准上；补丁随卡片持久化（等待期间重启也能恢复）
+    expect(p?.run?.status).toBe('waiting')
+    expect(p?.run?.waitingFor).toBe('approval')
+    expect(p?.versions).toHaveLength(1)
+    // 验证项也在运行上：批准后恢复的运行靠它等浏览器验证（缺了会永远等不到）
+    expect(p?.run?.verificationPlan?.checks.map((c) => c.criterion)).toEqual(['c3'])
+    const planCard = [...(p?.cards ?? [])].reverse().find((c) => c.kind === 'plan')
+    expect(planCard && planCard.kind === 'plan' && planCard.status).toBe('waiting')
+    expect(planCard && planCard.kind === 'plan' && planCard.steps.map((s) => s.title)).toEqual(
+      JSON.parse(EDIT_CHANGE_JSON).changes,
+    )
+    const changeSpec = [...(p?.cards ?? [])].reverse().find((c) => c.kind === 'changeSpec')
+    expect(changeSpec && changeSpec.kind === 'changeSpec' && (changeSpec.patch?.length ?? 0)).toBeGreaterThan(0)
+    // 批准之前没有应用补丁的构建层检查（还没有打补丁）
+
+    await pipeline.decide(projectId, planCard?.id ?? '', 'approve')
+    await waitFor(async () => (await store.get(projectId))?.run?.waitingFor === 'verification')
+    await submitVerification(store, pipeline, projectId, [{ criterion: 'c3', kind: 'interaction', passed: true }])
+    await waitFor(async () => (await store.get(projectId))?.versions.length === 2)
+    const after = await store.get(projectId)
+    expect(after?.run).toBeNull()
+    expect(after?.versions[1]?.number).toBe(2)
+    const html = await store.readArtifact(`v:${after?.versions[1]?.id}`)
+    expect(html).toContain('data-test="filter"')
+    const planNow = [...(after?.cards ?? [])].reverse().find((c) => c.kind === 'plan')
+    expect(planNow && planNow.kind === 'plan' && planNow.status).toBe('approved')
+  })
+
+  it('跟进轮先计划：拒绝变更计划，不构建、不进草稿、版本不变', async () => {
+    const { store, pipeline, projectId, gw } = await withVersion({ editDecide: EDIT_CHANGE_JSON, patch: PATCH_JSON })
+    await addRun(store, projectId, { text: '加一个筛选', mode: 'plan', kind: 'edit' })
+    await pipeline.start(projectId)
+    const planCard = [...((await store.get(projectId))?.cards ?? [])].reverse().find((c) => c.kind === 'plan')
+
+    await pipeline.decide(projectId, planCard?.id ?? '', 'decline')
+    const after = await store.get(projectId)
+    expect(after?.run).toBeNull()
+    expect(after?.versions).toHaveLength(1)
+    expect(after?.drafts).toHaveLength(0)
+    const planNow = [...(after?.cards ?? [])].reverse().find((c) => c.kind === 'plan')
+    expect(planNow && planNow.kind === 'plan' && planNow.status).toBe('declined')
+    expect(gw.callsOf.editDecide).toBe(1)
+    expect(gw.callsOf.patch).toBe(1) // 只有判定那一次给出补丁，没有再次调用
+  })
 })
 
 describe('流水线：构建层检查不通过时自动修复一次（ADR-0021）', () => {
   // 实测（2026-12-17）：提示词里写了不要用 localStorage，模型仍然会写；构建层检查拦下后修法是机械的
-  const STORAGE_HTML = GOOD_HTML.replace(
-    '<script>const x = 1</script>',
-    "<script>const x = JSON.parse(localStorage.getItem('k') || '[]')</script>",
-  )
-  const FIX_STORAGE_PATCH = JSON.stringify({
-    patch: [{ find: "JSON.parse(localStorage.getItem('k') || '[]')", replace: "JSON.parse('[]')" }],
-  })
   const kinds = (p: { cards: { kind: string; status?: string }[] }) => p.cards.map((c) => `${c.kind}${c.status === 'failed' ? '(failed)' : ''}`)
 
   it('首次生成：检查不通过 → 出"自动修复"卡片 → 再查通过 → Version 1 里是修好的内容', async () => {
@@ -298,15 +359,30 @@ describe('流水线：构建层检查不通过时自动修复一次（ADR-0021�
     expect(gw.callsOf.repair).toBe(1)
   })
 
-  it('修完仍不通过：只修一次，第二张检查卡片不通过，进草稿', async () => {
-    const notFixing = JSON.stringify({ patch: [{ find: '<div data-test="out">v</div>', replace: '<div data-test="out">v2</div>' }] })
-    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: STORAGE_HTML, repair: notFixing })
+  it('修完仍不通过：自动继续两轮、共修三次，每次一张卡片写明判断；仍不通过才进草稿（ADR-0029）', async () => {
+    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: KEEP_HTML, repair: KEEP_PATCH }, { limits: { callsFirst: 8 } })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const settled = tracker.waitNext()
     await pipeline.start(projectId)
     await settled
     const p = await store.get(projectId)
     expect(p?.versions).toHaveLength(0)
+    expect(p?.drafts[0]?.reason).toBe('buildCheck')
+    expect(p?.cards.filter((c) => c.kind === 'buildCheck').map((c) => c.status)).toEqual(['failed', 'failed', 'failed', 'failed'])
+    const repairs = p?.cards.filter((c) => c.kind === 'activity' && c.title?.startsWith('自动修复')) ?? []
+    expect(repairs.map((c) => c.title)).toEqual(['自动修复', '自动修复（第 2 次）', '自动修复（第 3 次）'])
+    // 判断写在那张卡片上，不只写"修一次"
+    expect(repairs[0]?.items.join(' ')).toContain('判断：代码直接读了 localStorage，没有走存储桥')
+    expect(gw.callsOf.repair).toBe(3)
+  })
+
+  it('关掉自动继续（AUTO_RECOVER_ROUNDS=0）：只修 ADR-0021 的那一次，第二张检查卡片不通过就进草稿', async () => {
+    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: KEEP_HTML, repair: KEEP_PATCH }, { limits: { autoRecoverRounds: 0 } })
+    const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
+    const settled = tracker.waitNext()
+    await pipeline.start(projectId)
+    await settled
+    const p = await store.get(projectId)
     expect(p?.drafts[0]?.reason).toBe('buildCheck')
     expect(p?.cards.filter((c) => c.kind === 'buildCheck').map((c) => c.status)).toEqual(['failed', 'failed'])
     expect(gw.callsOf.repair).toBe(1)
@@ -362,6 +438,218 @@ describe('流水线：构建层检查不通过时自动修复一次（ADR-0021�
     expect(p?.versions).toHaveLength(1)
     expect(p?.drafts[0]?.reason).toBe('buildCheck')
     expect(p?.drafts[0]?.failedItems.join(' ')).toContain('filter')
+  })
+
+  it('追加修改：调用额度在修复的时候用完 → 草稿照实列出没通过的项，不让"超出上限"一句盖住（ADR-0029）', async () => {
+    const patchWithoutFilter = JSON.stringify({
+      patch: [{ find: '<body data-test="app">', replace: '<body data-test="app"><div>筛选</div>' }],
+    })
+    // 判定、补丁各用一次，额度就到顶：修复那一次调用拿不到额度
+    const { store, pipeline, tracker, projectId } = await withVersion(
+      { editDecide: EDIT_CHANGE_JSON, patch: patchWithoutFilter, repair: FIX_FILTER_PATCH },
+      { limits: { callsEdit: 2 } },
+    )
+    await addRun(store, projectId, { text: '加一个筛选', mode: 'build', kind: 'edit' })
+    const settled = tracker.waitNext()
+    await pipeline.start(projectId)
+    await settled
+    const p = await store.get(projectId)
+    expect(p?.versions).toHaveLength(1)
+    expect(p?.drafts[0]?.reason).toBe('runLimit')
+    const items = p?.drafts[0]?.failedItems ?? []
+    // 真实没通过的那一条在前，上限那一句在后
+    expect(items.join(' ')).toContain('filter')
+    expect(items[items.length - 1]).toContain('调用上限')
+  })
+})
+
+describe('流水线：不通过时先判断再恢复（ADR-0029）', () => {
+  // 原样替换的补丁：命中、合规，但没有改动任何行为
+  const identity = (diagnosis: string, verification?: unknown) =>
+    JSON.stringify({
+      diagnosis,
+      patch: [{ find: '<div data-test="out">v</div>', replace: '<div data-test="out">v</div>' }],
+      ...(verification === undefined ? {} : { verification }),
+    })
+  const FIRST_FAIL = [
+    { criterion: 'c1', kind: 'interaction' as const, passed: true },
+    { criterion: 'c2', kind: 'persistence' as const, passed: false, error: '刷新后数据不在了' },
+  ]
+  const verificationCards = (p: { cards: { kind: string; status?: string }[] }) =>
+    p.cards.filter((c) => c.kind === 'verification').map((c) => c.status)
+  const waitingAttempt = (store: MemStore, projectId: string, attempt: number) =>
+    waitFor(async () => {
+      const p = await store.get(projectId)
+      return p?.run?.waitingFor === 'verification' && p.run.verifyAttempt === attempt
+    })
+
+  it('行为层验证不通过 → 自动恢复 → 再验证通过：没有草稿，Version 1；卡片上写着这一轮的判断', async () => {
+    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML, repair: identity('点击之后没有重新渲染列表') })
+    const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
+    const settled = tracker.waitNext()
+    const done = pipeline.start(projectId)
+    await waitingAttempt(store, projectId, 1)
+    await submitVerification(store, pipeline, projectId, FIRST_FAIL)
+    // 自动恢复之后重新进入验证：同一轮运行里的第二次等待
+    await waitingAttempt(store, projectId, 2)
+    await submitVerification(store, pipeline, projectId, ALL_PASS)
+    await settled
+    await done
+    const p = await store.get(projectId)
+    expect(p?.versions).toHaveLength(1)
+    expect(p?.drafts).toHaveLength(0)
+    expect(verificationCards(p!)).toEqual(['failed', 'done'])
+    const recover = p?.cards.find((c) => c.kind === 'activity' && c.title === '自动修复')
+    expect(recover && recover.kind === 'activity' && recover.detail).toBe('行为层验证没有通过，先判断是代码没做到还是验证项写错了，再修一次')
+    expect(recover?.items.join(' ')).toContain('判断：点击之后没有重新渲染列表')
+    expect(recover?.items.join(' ')).toContain('刷新后数据不在了')
+    expect(gw.callsOf.repair).toBe(1)
+  })
+
+  it('两次都不通过：两轮用完进草稿，原因 verification，写最后一次没通过的项', async () => {
+    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML, repair: identity('没修好') })
+    const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
+    const settled = tracker.waitNext()
+    const done = pipeline.start(projectId)
+    await waitingAttempt(store, projectId, 1)
+    await submitVerification(store, pipeline, projectId, FIRST_FAIL)
+    await waitingAttempt(store, projectId, 2)
+    await submitVerification(store, pipeline, projectId, FIRST_FAIL)
+    await waitingAttempt(store, projectId, 3)
+    await submitVerification(store, pipeline, projectId, FIRST_FAIL)
+    await settled
+    await done
+    const p = await store.get(projectId)
+    expect(p?.versions).toHaveLength(0)
+    expect(p?.drafts[0]?.reason).toBe('verification')
+    expect(p?.drafts[0]?.failedItems.join(' ')).toContain('刷新后数据不在了')
+    expect(verificationCards(p!)).toEqual(['failed', 'failed', 'failed'])
+    expect(gw.callsOf.repair).toBe(2)
+  })
+
+  // 浏览器端中止（动作 60 秒没返回、沙箱被卸载）时报告带 aborted：页面里已经跑不下去，再让模型改代码也验不了
+  it('浏览器端中止验证：不让模型改代码，直接进草稿，原因 verification、写"没有执行完"的项', async () => {
+    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML, repair: identity('不该被调用') })
+    const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
+    const settled = tracker.waitNext()
+    const done = pipeline.start(projectId)
+    await waitingAttempt(store, projectId, 1)
+    const reason = '验证在页面里没有执行完：验证动作 60 秒内没有返回结果'
+    await submitVerification(
+      store,
+      pipeline,
+      projectId,
+      ALL_PASS.map((r) => ({ ...r, passed: false, error: reason })),
+      true,
+      [],
+      true,
+    )
+    await settled
+    await done
+    const p = await store.get(projectId)
+    expect(p?.versions).toHaveLength(0)
+    expect(p?.drafts[0]?.reason).toBe('verification')
+    expect(p?.drafts[0]?.failedItems.join(' ')).toContain(reason)
+    // 只等过这一次，没有再次进入验证
+    expect(verificationCards(p!)).toEqual(['failed'])
+    expect(gw.callsOf.repair).toBe(0)
+  })
+
+  it('恢复调用进行中点停止：草稿原因是已停止，不再自动继续', async () => {
+    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML, repair: () => ({ hang: true }) })
+    const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
+    const settled = tracker.waitNext()
+    const done = pipeline.start(projectId)
+    await waitingAttempt(store, projectId, 1)
+    await submitVerification(store, pipeline, projectId, FIRST_FAIL)
+    await waitFor(async () => gw.callsOf.repair === 1)
+    await pipeline.stop(projectId)
+    await settled
+    await done
+    const p = await store.get(projectId)
+    expect(p?.drafts[0]?.reason).toBe('stopped')
+    expect(p?.run).toBeNull()
+  })
+
+  it('额度在恢复的时候用完：不自动继续，草稿写没通过的验证项与上限', async () => {
+    // 规格、计划、代码各一次，再留一次给第一轮恢复：第二轮恢复拿不到额度
+    const { store, pipeline, tracker } = await setup(
+      { spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML, repair: identity('没修好') },
+      { limits: { callsFirst: 4 } },
+    )
+    const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
+    const settled = tracker.waitNext()
+    const done = pipeline.start(projectId)
+    await waitingAttempt(store, projectId, 1)
+    await submitVerification(store, pipeline, projectId, FIRST_FAIL)
+    await waitingAttempt(store, projectId, 2)
+    await submitVerification(store, pipeline, projectId, FIRST_FAIL)
+    await settled
+    await done
+    const p = await store.get(projectId)
+    expect(p?.drafts[0]?.reason).toBe('runLimit')
+    expect(p?.drafts[0]?.failedItems.join(' ')).toContain('刷新后数据不在了')
+    expect(p?.drafts[0]?.failedItems[p!.drafts[0]!.failedItems.length - 1]).toContain('调用上限')
+  })
+
+  it('验证项修订合规：采用修订、出通知卡片，验证按修订后的项执行；完成标准的原文不变', async () => {
+    const revised = {
+      checks: [
+        { criterion: 'c1', kind: 'interaction', steps: [{ type: 'click', selector: '[data-test=app]' }] },
+        {
+          criterion: 'c2',
+          kind: 'persistence',
+          steps: [{ type: 'click', selector: '[data-test=app]' }],
+          after: [{ type: 'expect', selector: '[data-test=out]', text: 'v' }],
+        },
+      ],
+    }
+    const repair = JSON.stringify({
+      diagnosis: 'c1 的验证项断言了一个必然存在的元素不出现，是验证项写错了',
+      patch: [{ find: "JSON.parse(localStorage.getItem('k') || '[]')", replace: "JSON.parse('[]')" }],
+      verification: revised,
+    })
+    const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: STORAGE_HTML, repair })
+    const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
+    const settled = tracker.waitNext()
+    const done = pipeline.start(projectId)
+    await waitingAttempt(store, projectId, 1)
+    const waiting = await store.get(projectId)
+    expect(waiting?.run?.verificationPlan).toEqual(revised)
+    expect(waiting?.cards.find((c) => c.kind === 'notice')?.text).toBe('验证项已修订：只改了步骤与定位方式，完成标准没有变。')
+    await submitVerification(store, pipeline, projectId, ALL_PASS)
+    await settled
+    await done
+    const p = await store.get(projectId)
+    expect(p?.versions).toHaveLength(1)
+    // 规格卡片上的完成标准一个字没动
+    const specCard = p?.cards.find((c) => c.kind === 'spec')
+    expect(specCard && specCard.kind === 'spec' ? specCard.criteria : null).toEqual(['c1', 'c2'])
+  })
+
+  it('验证项修订改了对应的完成标准：不采用，仍用原验证项，出卡片说明', async () => {
+    const tampered = {
+      checks: [
+        { criterion: 'c1 改写成别的', kind: 'interaction', steps: [{ type: 'expect', selector: '[data-test=app]' }] },
+        { criterion: 'c2', kind: 'persistence', steps: [{ type: 'click', selector: '[data-test=app]' }] },
+      ],
+    }
+    const repair = JSON.stringify({
+      diagnosis: '验证项写错了',
+      patch: [{ find: "JSON.parse(localStorage.getItem('k') || '[]')", replace: "JSON.parse('[]')" }],
+      verification: tampered,
+    })
+    const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: STORAGE_HTML, repair })
+    const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
+    const settled = tracker.waitNext()
+    const done = pipeline.start(projectId)
+    await waitingAttempt(store, projectId, 1)
+    const waiting = await store.get(projectId)
+    expect(waiting?.run?.verificationPlan).toEqual(JSON.parse(SPEC_JSON).verification)
+    expect(waiting?.cards.find((c) => c.kind === 'notice')?.text).toContain('没有采用')
+    await submitVerification(store, pipeline, projectId, ALL_PASS)
+    await settled
+    await done
   })
 })
 
@@ -512,7 +800,11 @@ describe('流水线：失败进草稿，不覆盖版本（不变量 2）', () =>
 
 describe('流水线：从草稿继续（ADR-0015）', () => {
   it('带着未通过项从构建步接着走；规格与计划复用，不再调用', async () => {
-    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML, repair: PATCH_JSON })
+    // 关掉自动继续：这条用例要的是一份停在验证步的草稿，验的是 ADR-0015 的续做机制；自动继续的路径另有一组用例（ADR-0029）
+    const { store, pipeline, gw, tracker } = await setup(
+      { spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML, repair: PATCH_JSON },
+      { limits: { autoRecoverRounds: 0 } },
+    )
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     let settled = tracker.waitNext()
     const done = pipeline.start(projectId)
@@ -553,7 +845,11 @@ describe('流水线：从草稿继续（ADR-0015）', () => {
     const repair = JSON.stringify({
       patch: [{ find: '<div data-test="filter">筛选</div>', replace: '<div data-test="filter">筛选（点"全部"显示所有）</div>' }],
     })
-    const { store, pipeline, projectId, tracker, gw } = await withVersion({ editDecide: EDIT_CHANGE_JSON, patch: PATCH_JSON, repair })
+    // 关掉自动继续：先拿到一份停在验证步的草稿（ADR-0015 的续做机制），自动继续另有用例（ADR-0029）
+    const { store, pipeline, projectId, tracker, gw } = await withVersion(
+      { editDecide: EDIT_CHANGE_JSON, patch: PATCH_JSON, repair },
+      { limits: { autoRecoverRounds: 0 } },
+    )
     await addRun(store, projectId, { text: '加一个筛选', mode: 'build', kind: 'edit' })
     let settled = tracker.waitNext()
     let done = pipeline.start(projectId)
@@ -767,6 +1063,207 @@ describe('流水线：赛马', () => {
     expect(drafts.every((d) => d.continuable)).toBe(true)
     const draftCards = (p?.cards ?? []).filter((c) => c.kind === 'draft' && c.reason === 'raceStopped')
     expect(draftCards.every((c) => c.kind === 'draft' && c.status === 'continuable' && c.laneId)).toBe(true)
+  })
+})
+
+describe('流水线：计划赛马（ADR-0028）', () => {
+  it('问答共用 → 两份计划并排（不标 best）→ 选一份升主 → 实施问答选单路 → Version 1', async () => {
+    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_WITH_QUESTION_JSON, plan: PLAN_JSON, code: GOOD_HTML }, { limits: { verifyStepWaitMs: 5_000 } })
+    const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'plan-race', kind: 'first' })
+    tracker.waitNext()
+    await pipeline.start(projectId)
+    // 规格与问题一起出；问答共用（只出一次规格）
+    await waitFor(async () => (await store.get(projectId))?.run?.waitingFor === 'question')
+    expect(gw.callsOf.spec).toBe(1)
+    const p0 = await store.get(projectId)
+    const q = p0?.cards.find((c) => c.kind === 'question')
+    if (!q || q.kind !== 'question') throw new Error('缺少问题卡')
+    await pipeline.answer(projectId, q.id, q.options[0]?.id ?? null)
+
+    // 两路并行各出一份计划 → choosing，计划没有可验证的结果，不标 best
+    await waitFor(async () => (await store.get(projectId))?.race?.status === 'choosing')
+    const p1 = await store.get(projectId)
+    expect(p1?.race?.stage).toBe('plans')
+    expect(p1?.race?.lanes.every((l) => l.status === 'passed' && !l.best)).toBe(true)
+    expect(gw.callsOf.plan).toBe(2)
+    const planCards = (p1?.cards ?? []).filter((c) => c.kind === 'plan')
+    expect(planCards).toHaveLength(2)
+    expect(planCards.every((c) => c.laneId !== undefined)).toBe(true)
+
+    // 选中第一份并确认：升为主计划（去 lane 标记），未选一份的卡片退到末尾；平台合成"怎么实施？"
+    const lane0 = p1?.race?.lanes[0]
+    if (!lane0) throw new Error('缺少第一路')
+    await pipeline.selectLane(projectId, lane0.id)
+    await pipeline.confirmRace(projectId)
+    const p2 = await store.get(projectId)
+    expect(p2?.race).toBeNull()
+    expect(p2?.run?.waitingFor).toBe('question')
+    expect(p2?.run?.step).toBe(4)
+    const implQ = [...(p2?.cards ?? [])].reverse().find((c) => c.kind === 'question' && c.purpose === 'impl-choice')
+    if (!implQ || implQ.kind !== 'question') throw new Error('缺少实施问答卡')
+    expect(implQ.options.map((o) => o.id)).toEqual(['single', 'double'])
+    const promoted = (p2?.cards ?? []).find((c) => c.kind === 'plan' && !c.laneId)
+    expect(promoted).toBeDefined()
+    const unselected = (p2?.cards ?? []).filter((c) => c.laneId !== undefined)
+    expect(unselected.every((c) => c.kind !== 'draft')).toBe(true) // 计划不是生成物，不进草稿区
+
+    // 选单路：接着第 4 步跑完，不再有第三次计划调用
+    await pipeline.answer(projectId, implQ.id, 'single')
+    await waitFor(async () => (await store.get(projectId))?.run?.waitingFor === 'verification')
+    expect(gw.callsOf.plan).toBe(2)
+    expect(gw.callsOf.code).toBe(1)
+    const settledEnd = tracker.waitNext()
+    await submitVerification(store, pipeline, projectId, ALL_PASS)
+    await settledEnd
+    const done = await store.get(projectId)
+    expect(done?.versions).toHaveLength(1)
+    expect(done?.run).toBeNull()
+  })
+
+  it('实施问答选两路：以选中计划建赛马，两路从第 4 步起跑，不重新规划', async () => {
+    const htmlA = GOOD_HTML
+    const htmlB = GOOD_HTML.replace('</html>', '<!-- more --></html>')
+    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_WITH_QUESTION_JSON, plan: PLAN_JSON, code: (nth) => (nth === 0 ? htmlA : htmlB) }, { limits: { verifyStepWaitMs: 5_000 } })
+    const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'plan-race', kind: 'first' })
+    const settled = tracker.waitNext()
+    await pipeline.start(projectId)
+    await waitFor(async () => (await store.get(projectId))?.run?.waitingFor === 'question')
+    const p0 = await store.get(projectId)
+    const q = p0?.cards.find((c) => c.kind === 'question')
+    if (!q || q.kind !== 'question') throw new Error('缺少问题卡')
+    await pipeline.answer(projectId, q.id, q.options[0]?.id ?? null)
+    await waitFor(async () => (await store.get(projectId))?.race?.status === 'choosing')
+    const p1 = await store.get(projectId)
+    const lane0 = p1?.race?.lanes[0]
+    if (!lane0) throw new Error('缺少第一路')
+    await pipeline.selectLane(projectId, lane0.id)
+    await pipeline.confirmRace(projectId)
+    const p2 = await store.get(projectId)
+    const implQ = [...(p2?.cards ?? [])].reverse().find((c) => c.kind === 'question' && c.purpose === 'impl-choice')
+    if (!implQ || implQ.kind !== 'question') throw new Error('缺少实施问答卡')
+
+    await pipeline.answer(projectId, implQ.id, 'double')
+    await waitFor(async () => (await store.get(projectId))?.race?.lanes.every((l) => l.status === 'waiting'))
+    const p3 = await store.get(projectId)
+    expect(p3?.race?.stage).toBe('build')
+    // 两路从第 4 步起跑：这一事实由下面的"计划调用仍是 2"保证（起步后 step 会继续往前走，不断言它）
+    expect(gw.callsOf.plan).toBe(2) // 两路共用选中的计划，没有第三次规划
+    expect(gw.callsOf.code).toBe(2)
+
+    for (const lane of p3?.race?.lanes ?? []) {
+      await pipeline.submitVerification(projectId, {
+        runId: lane.id,
+        rendered: true,
+        errors: [],
+        results: passingResults([
+          { criterion: 'c1', kind: 'interaction' },
+          { criterion: 'c2', kind: 'persistence' },
+        ]),
+      })
+    }
+    await settled
+    await waitFor(async () => (await store.get(projectId))?.race?.status === 'choosing')
+    const p4 = await store.get(projectId)
+    const anyPassed = p4?.race?.lanes.find((l) => l.status === 'passed')
+    if (!anyPassed) throw new Error('缺少通过的一路')
+    const settled2 = tracker.waitNext()
+    await pipeline.selectLane(projectId, anyPassed.id)
+    await pipeline.confirmRace(projectId)
+    await settled2
+    const done = await store.get(projectId)
+    expect(done?.versions).toHaveLength(1)
+    expect(done?.race).toBeNull()
+  })
+
+  it('中途停止：两路各留一张停在计划步的草稿', async () => {
+    const { store, pipeline } = await setup({ spec: SPEC_WITH_QUESTION_JSON, plan: { hang: true }, code: GOOD_HTML })
+    const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'plan-race', kind: 'first' })
+    void pipeline.start(projectId)
+    await waitFor(async () => (await store.get(projectId))?.run?.waitingFor === 'question')
+    const p0 = await store.get(projectId)
+    const q = p0?.cards.find((c) => c.kind === 'question')
+    if (!q || q.kind !== 'question') throw new Error('缺少问题卡')
+    await pipeline.answer(projectId, q.id, q.options[0]?.id ?? null)
+    await waitFor(async () => (await store.get(projectId))?.race?.status === 'racing')
+    await pipeline.stop(projectId)
+    await waitFor(async () => (await store.get(projectId))?.race === null)
+    const done = await store.get(projectId)
+    const stopped = (done?.drafts ?? []).filter((d) => d.reason === 'raceStopped')
+    expect(stopped).toHaveLength(2)
+    expect(stopped.every((d) => d.stoppedAtStep === 3)).toBe(true)
+    expect(done?.versions).toHaveLength(0)
+  })
+})
+
+describe('流水线：编辑赛马（ADR-0028 B6）', () => {
+  it('跟进轮赛马：变更规格共用一次判定，两路各出补丁，选一路确认出 Version 2', async () => {
+    const { store, pipeline, projectId, gw } = await withVersion({ editDecide: EDIT_CHANGE_JSON, patch: PATCH_JSON })
+    await addRun(store, projectId, { text: '加一个筛选', mode: 'race', kind: 'edit' })
+    await pipeline.start(projectId)
+    await waitFor(async () => {
+      const p = await store.get(projectId)
+      return p?.race?.edit === true && p.race.lanes.every((l) => l.status === 'waiting')
+    })
+
+    let p = await store.get(projectId)
+    expect(p?.run).toBeNull()
+    expect(p?.versions).toHaveLength(1) // 确认之前版本不变
+    const lanes = p?.race?.lanes ?? []
+    expect(lanes).toHaveLength(2)
+    for (const lane of lanes) {
+      await pipeline.submitVerification(projectId, {
+        runId: lane.id,
+        rendered: true,
+        errors: [],
+        results: passingResults([{ criterion: 'c3', kind: 'interaction' }]),
+      })
+    }
+    await waitFor(async () => (await store.get(projectId))?.race?.status === 'choosing')
+
+    await pipeline.selectLane(projectId, lanes[0]!.id)
+    await pipeline.confirmRace(projectId)
+    p = await store.get(projectId)
+    expect(p?.race).toBeNull()
+    expect(p?.versions).toHaveLength(2)
+    expect(p?.versions[1]?.title).toBe('加筛选') // 版本标题取变更规格的摘要
+    const html = await store.readArtifact(`v:${p?.versions[1]?.id}`)
+    expect(html).toContain('data-test="filter"')
+    expect(p?.drafts.find((d) => d.reason === 'raceUnselected')).toBeDefined()
+    // 判定三次：主判定出变更规格一次，两路各出各的补丁再各一次
+    expect(gw.callsOf.editDecide).toBe(3)
+  })
+
+  it('跟进轮同勾：变更计划批准后两路赛马实施这次修改', async () => {
+    const { store, pipeline, projectId } = await withVersion({ editDecide: EDIT_CHANGE_JSON, patch: PATCH_JSON })
+    await addRun(store, projectId, { text: '加一个筛选', mode: 'plan-race', kind: 'edit' })
+    await pipeline.start(projectId) // 挂在批准上时返回
+
+    let p = await store.get(projectId)
+    expect(p?.run?.waitingFor).toBe('approval')
+    const planCard = [...(p?.cards ?? [])].reverse().find((c) => c.kind === 'plan')
+    await pipeline.decide(projectId, planCard?.id ?? '', 'approve')
+    await waitFor(async () => {
+      const q = await store.get(projectId)
+      return q?.race?.edit === true && q.race.lanes.every((l) => l.status === 'waiting')
+    })
+
+    p = await store.get(projectId)
+    const lanes = p?.race?.lanes ?? []
+    for (const lane of lanes) {
+      await pipeline.submitVerification(projectId, {
+        runId: lane.id,
+        rendered: true,
+        errors: [],
+        results: passingResults([{ criterion: 'c3', kind: 'interaction' }]),
+      })
+    }
+    await waitFor(async () => (await store.get(projectId))?.race?.status === 'choosing')
+    await pipeline.selectLane(projectId, lanes[0]!.id)
+    await pipeline.confirmRace(projectId)
+    const after = await store.get(projectId)
+    expect(after?.versions).toHaveLength(2)
+    const planNow = [...(after?.cards ?? [])].reverse().find((c) => c.kind === 'plan')
+    expect(planNow && planNow.kind === 'plan' && planNow.status).toBe('approved')
   })
 })
 

@@ -43,7 +43,7 @@ test('Plan：回答 → 批准 → Version 1；跳过 → 拒绝 → 无版本�
   await expect(page.getByText('等待你的批准')).toBeVisible({ timeout: 15_000 })
 
   // 批准 → 走完八步 → Version 1
-  await page.getByRole('button', { name: '批准' }).click()
+  await page.getByRole('button', { name: '批准', exact: true }).click()
   const doneA = await pollProject(request, idA, (p) => p.run === null && p.versions.length >= 1)
   expect(doneA.versions.length).toBe(1)
   expect(doneA.cards.some((c) => c.kind === 'activity')).toBe(true)

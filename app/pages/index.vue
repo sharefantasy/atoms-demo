@@ -98,6 +98,66 @@ async function loadProjects(): Promise<void> {
   }
 }
 
+// 项目管理（ADR-0026）：归档进"已归档"分组；删除要确认；最近的项目可收起（记在本机）
+const activeProjects = computed(() => projects.value.filter((p) => !p.archived))
+const archivedProjects = computed(() => projects.value.filter((p) => p.archived))
+const recentCollapsed = ref(false)
+const archivedOpen = ref(false)
+const deleting = ref<ProjectSummary | null>(null)
+const manageBusy = ref(false)
+const manageError = ref<string | null>(null)
+
+function loadCollapsed(): void {
+  try {
+    recentCollapsed.value = localStorage.getItem('atoms.recentCollapsed') === '1'
+  } catch {
+    // 隐私模式下读不到，按展开处理
+  }
+}
+
+function toggleCollapsed(): void {
+  recentCollapsed.value = !recentCollapsed.value
+  try {
+    localStorage.setItem('atoms.recentCollapsed', recentCollapsed.value ? '1' : '0')
+  } catch {
+    // 写不进去就只对这一轮生效
+  }
+}
+
+async function setArchived(project: ProjectSummary, archived: boolean): Promise<void> {
+  if (manageBusy.value) return
+  manageBusy.value = true
+  manageError.value = null
+  try {
+    await apiFetch(`/api/projects/${project.id}/archive`, { method: 'POST', body: { archived } })
+    await loadProjects()
+  } catch (err) {
+    manageError.value = apiErrorText(err, t)
+  } finally {
+    manageBusy.value = false
+  }
+}
+
+function askDelete(project: ProjectSummary): void {
+  manageError.value = null
+  deleting.value = project
+}
+
+async function confirmDelete(): Promise<void> {
+  const project = deleting.value
+  if (!project || manageBusy.value) return
+  manageBusy.value = true
+  try {
+    await apiFetch(`/api/projects/${project.id}`, { method: 'DELETE' })
+    deleting.value = null
+    await loadProjects()
+  } catch (err) {
+    manageError.value = apiErrorText(err, t)
+  } finally {
+    manageBusy.value = false
+  }
+}
+
 // 模型状态一到手（且语言定了）就取示例；换语言后示例跟着换
 watch(
   () => status.value.status,
@@ -110,12 +170,20 @@ watch(lang, () => {
   if (status.value.status !== 'checking') loadExamples()
 })
 
-onMounted(loadProjects)
+onMounted(() => {
+  loadProjects()
+  loadCollapsed()
+})
 
 const demoReason = computed(() => (status.value.status === 'demo' ? status.value.reason : null))
 const canSend = computed(() => text.value.trim().length > 0 && !sending.value)
 
-const modeLabel: Record<Mode, string> = { build: 'Build', plan: 'Plan', race: 'Race' }
+const modeLabel = computed<Record<Mode, string>>(() => ({
+  build: t('home.modeLabelBuild'),
+  plan: t('home.modeLabelPlan'),
+  race: t('home.modeLabelRace'),
+  'plan-race': t('home.modeLabelPlanRace'),
+}))
 </script>
 
 <template>
@@ -194,9 +262,20 @@ const modeLabel: Record<Mode, string> = { build: 'Build', plan: 'Plan', race: 'R
           </template>
         </div>
 
-        <!-- 最近的项目 -->
-        <section>
-          <h2 class="mb-3 text-sm font-semibold">{{ t('home.recent') }}</h2>
+        <!-- 最近的项目（ADR-0026）：可收起；卡片悬停或键盘聚焦时出现归档与删除；删除要确认；预置示例不参与管理 -->
+        <section aria-labelledby="recent-heading">
+          <div class="mb-3 flex items-center justify-between">
+            <h2 id="recent-heading" class="text-sm font-semibold">{{ t('home.recent') }}</h2>
+            <UButton
+              variant="ghost"
+              color="neutral"
+              size="xs"
+              :icon="recentCollapsed ? 'i-lucide-chevron-down' : 'i-lucide-chevron-up'"
+              :label="recentCollapsed ? t('home.recentExpand') : t('home.recentCollapse')"
+              data-test="recent-collapse"
+              @click="toggleCollapsed"
+            />
+          </div>
           <div v-if="projectsLoading" class="grid grid-cols-2 gap-4 lg:grid-cols-4" aria-hidden="true">
             <span v-for="i in 4" :key="i" class="h-[88px] rounded-lg bg-elevated" />
           </div>
@@ -206,26 +285,155 @@ const modeLabel: Record<Mode, string> = { build: 'Build', plan: 'Plan', race: 'R
             <UButton variant="outline" color="neutral" size="sm" :label="t('home.retry')" @click="loadProjects" />
           </div>
           <p v-else-if="projects.length === 0" class="text-sm text-muted">{{ t('home.recentEmpty') }}</p>
-          <div v-else class="grid grid-cols-2 gap-4 lg:grid-cols-4">
-            <NuxtLink
-              v-for="project in projects"
-              :key="project.id"
-              :to="`/p/${project.id}`"
-              class="flex min-h-[88px] flex-col gap-1 rounded-lg border border-border bg-elevated p-3 transition-colors hover:border-edge"
-            >
-              <span class="flex flex-wrap items-center gap-1.5">
-                <UBadge v-if="project.preset" variant="outline" size="sm" color="warning">
-                  {{ t('shell.preset') }}
-                </UBadge>
-                <UBadge variant="outline" size="sm" color="neutral">{{ modeLabel[project.mode] }}</UBadge>
-              </span>
-              <span class="truncate text-sm font-semibold">{{ project.name }}</span>
-              <span class="text-xs text-muted tabular-nums">
-                {{ project.currentVersionNumber !== null ? `Version ${project.currentVersionNumber}` : '' }}
-              </span>
-              <span class="mt-auto text-xs text-muted">{{ timeOf(project.updatedAt) }}</span>
-            </NuxtLink>
-          </div>
+          <template v-else>
+            <div v-if="activeProjects.length > 0 && !recentCollapsed" class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+              <!-- 卡片本体是带边框的盒子：内容区是链接，页脚行放时间与管理按钮（常规流内，不可能飘出边框） -->
+              <div
+                v-for="project in activeProjects"
+                :key="project.id"
+                class="group flex flex-col rounded-lg border border-border bg-elevated transition-colors hover:border-edge"
+                data-test="project-card"
+              >
+                <NuxtLink :to="`/p/${project.id}`" class="flex flex-1 flex-col gap-1 p-3 pb-1">
+                  <span class="flex flex-wrap items-center gap-1.5">
+                    <UBadge v-if="project.preset" variant="outline" size="sm" color="warning">
+                      {{ t('shell.preset') }}
+                    </UBadge>
+                    <UBadge variant="outline" size="sm" color="neutral">{{ modeLabel[project.mode] }}</UBadge>
+                  </span>
+                  <UTooltip v-if="project.name.length > 12" :text="project.name.slice(0, 150)" :delay-duration="200">
+                    <span class="truncate text-sm font-semibold">{{ project.name }}</span>
+                  </UTooltip>
+                  <span v-else class="truncate text-sm font-semibold">{{ project.name }}</span>
+                  <span class="text-xs text-muted tabular-nums">
+                    {{ project.currentVersionNumber !== null ? `Version ${project.currentVersionNumber}` : '' }}
+                  </span>
+                </NuxtLink>
+                <div class="flex min-h-9 items-center gap-1 px-2.5 pb-1.5">
+                  <span class="mr-auto text-xs text-muted">{{ timeOf(project.updatedAt) }}</span>
+                  <span
+                    v-if="!project.preset"
+                    class="flex gap-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100"
+                  >
+                    <UButton
+                      icon="i-lucide-archive"
+                      size="xs"
+                      variant="ghost"
+                      color="neutral"
+                      :aria-label="t('home.archive')"
+                      :disabled="manageBusy"
+                      data-test="project-archive"
+                      @click="setArchived(project, true)"
+                    />
+                    <UButton
+                      icon="i-lucide-trash-2"
+                      size="xs"
+                      variant="ghost"
+                      color="neutral"
+                      class="hover:text-error"
+                      :aria-label="t('home.delete')"
+                      :disabled="manageBusy"
+                      data-test="project-delete"
+                      @click="askDelete(project)"
+                    />
+                  </span>
+                </div>
+              </div>
+            </div>
+            <div v-if="archivedProjects.length > 0" class="mt-4">
+              <UButton
+                variant="ghost"
+                color="neutral"
+                size="xs"
+                :icon="archivedOpen ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'"
+                :label="`${t('home.archivedSection')}（${archivedProjects.length}）`"
+                data-test="archived-toggle"
+                @click="archivedOpen = !archivedOpen"
+              />
+              <div v-if="archivedOpen" class="mt-3 grid grid-cols-2 gap-4 lg:grid-cols-4">
+                <div
+                  v-for="project in archivedProjects"
+                  :key="project.id"
+                  class="group flex flex-col rounded-lg border border-border bg-elevated transition-colors hover:border-edge"
+                  data-test="project-card-archived"
+                >
+                  <NuxtLink :to="`/p/${project.id}`" class="flex flex-1 flex-col gap-1 p-3 pb-1">
+                    <span class="flex flex-wrap items-center gap-1.5">
+                      <UBadge v-if="project.preset" variant="outline" size="sm" color="warning">
+                        {{ t('shell.preset') }}
+                      </UBadge>
+                      <UBadge variant="outline" size="sm" color="neutral">{{ modeLabel[project.mode] }}</UBadge>
+                    </span>
+                    <UTooltip v-if="project.name.length > 12" :text="project.name.slice(0, 150)" :delay-duration="200">
+                      <span class="truncate text-sm font-semibold">{{ project.name }}</span>
+                    </UTooltip>
+                    <span v-else class="truncate text-sm font-semibold">{{ project.name }}</span>
+                    <span class="text-xs text-muted tabular-nums">
+                      {{ project.currentVersionNumber !== null ? `Version ${project.currentVersionNumber}` : '' }}
+                    </span>
+                  </NuxtLink>
+                  <div class="flex min-h-9 items-center gap-1 px-2.5 pb-1.5">
+                    <span class="mr-auto text-xs text-muted">{{ timeOf(project.updatedAt) }}</span>
+                    <span
+                      v-if="!project.preset"
+                      class="flex gap-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100"
+                    >
+                      <UButton
+                        icon="i-lucide-archive-restore"
+                        size="xs"
+                        variant="ghost"
+                        color="neutral"
+                        :aria-label="t('home.unarchive')"
+                        :disabled="manageBusy"
+                        data-test="project-unarchive"
+                        @click="setArchived(project, false)"
+                      />
+                      <UButton
+                        icon="i-lucide-trash-2"
+                        size="xs"
+                        variant="ghost"
+                        color="neutral"
+                        class="hover:text-error"
+                        :aria-label="t('home.delete')"
+                        :disabled="manageBusy"
+                        data-test="project-delete"
+                        @click="askDelete(project)"
+                      />
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </template>
+          <p v-if="manageError" class="mt-3 text-sm text-error" role="alert" data-test="manage-error">
+            {{ manageError }}
+          </p>
+          <UModal
+            :open="deleting !== null"
+            :title="t('home.deleteTitle')"
+            :description="t('home.deleteBody')"
+            @update:open="(open: boolean) => { if (!open) deleting = null }"
+          >
+            <template #footer>
+              <div class="flex justify-end gap-2">
+                <UButton
+                  variant="outline"
+                  color="neutral"
+                  :label="t('home.cancel')"
+                  :disabled="manageBusy"
+                  data-test="delete-cancel"
+                  @click="deleting = null"
+                />
+                <UButton
+                  color="error"
+                  :label="t('home.deleteConfirm')"
+                  :loading="manageBusy"
+                  data-test="delete-confirm"
+                  @click="confirmDelete"
+                />
+              </div>
+            </template>
+          </UModal>
         </section>
       </div>
     </main>

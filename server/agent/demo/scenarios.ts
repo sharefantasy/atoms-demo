@@ -33,6 +33,8 @@ export interface ScenarioPatch {
   criteria: string[]
   verification: VerificationPlan
   patch: { find: string; replace: string }[]
+  /** 编辑赛马第二路的变体补丁（ADR-0028）；没有就两路相同。 */
+  racePatch?: { find: string; replace: string }[]
   report: L<ReportData>
   expected: ExpectedResult
 }
@@ -187,6 +189,14 @@ const todoFilterPatchList: { find: string; replace: string }[] = [
   },
 ]
 
+// 编辑赛马的第二路（ADR-0028）：同一句修改的另一个实现——空档说明的措辞不同、功能与验证项相同，
+// 两路都过时按生成物大小分高下（BR-9）；没有变体的场景两路相同，并列就不标"更好的一路"
+const todoFilterRacePatchList: { find: string; replace: string }[] = todoFilterPatchList.map((entry) =>
+  entry.replace.includes('这一档里没有任务')
+    ? { ...entry, replace: entry.replace.replace('这一档里没有任务', '这一档是空的') }
+    : entry,
+)
+
 const todoFilterVerification: VerificationPlan = { checks: [...todoVerification.checks, todoFilterCheck] }
 
 const todoFilterPatch: ScenarioPatch = {
@@ -205,6 +215,7 @@ const todoFilterPatch: ScenarioPatch = {
   criteria: [todoFilterCheck.criterion],
   verification: todoFilterVerification,
   patch: todoFilterPatchList,
+  racePatch: todoFilterRacePatchList,
   report: {
     zh: {
       changed: ['在列表上方加了一排筛选：全部、未完成、已完成', '只改了筛选按钮、文案表和渲染函数三处，其余代码未动'],

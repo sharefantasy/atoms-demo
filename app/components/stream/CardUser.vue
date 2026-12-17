@@ -5,7 +5,12 @@ import type { UserCard } from '#shared/types/platform'
 defineProps<{ card: UserCard }>()
 const { t } = useI18n()
 
-const modeLabel: Record<UserCard['mode'], string> = { build: 'Build', plan: 'Plan', race: 'Race' }
+const modeLabel: Record<UserCard['mode'], string> = {
+  build: t('home.modeLabelBuild'),
+  plan: t('home.modeLabelPlan'),
+  race: t('home.modeLabelRace'),
+  'plan-race': t('home.modeLabelPlanRace'),
+}
 </script>
 
 <template>

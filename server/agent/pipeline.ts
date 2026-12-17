@@ -1,5 +1,5 @@
 // 智能体层流水线：八步的顺序、闸门、超时、落库由这里的代码固定，大脑（模型或演示数据）只出每一步的内容（ADR-0008）。
-// 对应决策：ADR-0013（限量与降级：ModelError → 演示切换）、ADR-0014（跟进消息一次判定）、ADR-0015（从草稿继续）、ADR-0021（构建层检查不通过自动修复一次）、ADR-0023（第 2 步的团队研讨）。
+// 对应决策：ADR-0013（限量与降级：ModelError → 演示切换）、ADR-0014（跟进消息一次判定）、ADR-0015（从草稿继续）、ADR-0021（构建层检查不通过自动修复一次）、ADR-0023（第 2 步的团队研讨）、ADR-0029（不通过时先判断再恢复，运行内自动继续最多两轮）。
 // 与 Atoms 的取舍：闸门硬停——检查、验证、验收任一不通过只进草稿，不进版本库，失败不覆盖上一版（不变量 2、8）。
 
 import { randomUUID } from 'node:crypto'
@@ -15,6 +15,7 @@ import type {
   Perspective,
   PlanData,
   Project,
+  RaceState,
   ReportData,
   RunKind,
   Source,
@@ -44,6 +45,7 @@ import type { CallHooks, ModelGateway } from './model/gateway'
 import { labels } from './labels'
 import { applyPatches, type PatchEntry } from './patch'
 import { seedPresets as seedPresetsInto } from './presets'
+import { revisedVerificationPlan } from './verification-revision'
 
 export interface PipelineDeps {
   store: Store
@@ -82,6 +84,9 @@ const CONTINUABLE_REASONS: ReadonlySet<DraftReason> = new Set([
 /** 团队研讨里给汇总（规格那一次调用加它的一次重试）留的额度：角色的调用只能用富余的部分（BR-21）。 */
 const RESERVE_FOR_ASSEMBLY = 2
 
+/** 研讨时同时请几位：与通道的并发上限相同，一次运行最多占两个名额，不给别的项目添堵（BR-19）。 */
+const TEAM_WORKERS = 2
+
 const reportSchema = z.object({
   runId: z.string().min(1),
   rendered: z.boolean(),
@@ -94,6 +99,7 @@ const reportSchema = z.object({
       error: z.string(),
     }),
   ),
+  aborted: z.boolean().optional(),
 })
 
 /** 一次运行（或赛马的一路）在执行期间携带的内容与进度。 */
@@ -137,6 +143,10 @@ interface RunContext {
   appliedPatchCount: number | null
   /** 这一次运行里构建层检查不通过后自动修复的次数（最多 1，ADR-0021）。 */
   autoRepairs: number
+  /** 最近一次没通过的项（构建层检查或行为层验证）：恢复调用因额度用尽而失败时，草稿照实列出它们（ADR-0029）。 */
+  lastFailedItems?: string[]
+  /** 这一次运行里第几次进入行为层验证（ADR-0029）：自动恢复之后重新验证，编号加一。 */
+  verifyAttempt?: number
   buildSteps: BuildStepText[] | null
   brainReport: ReportData | null
   /** 第 6 步浏览器交回的逐条结果，验收与汇报用它。 */
@@ -266,7 +276,8 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
     const limits = config.limits
     if (kind === 'edit' || kind === 'question') return limits.callsEdit
     if (kind === 'continue') return limits.callsContinue
-    return mode === 'plan' ? limits.callsPlan : limits.callsFirst
+    // 计划赛马与先计划同预算：规格（含研讨）加两份计划；确认后的实施是新的运行，另按 callsFirst 计（ADR-0028）
+    return mode === 'plan' || mode === 'plan-race' ? limits.callsPlan : limits.callsFirst
   }
 
   /** 模型调用的钩子：把排队、重试与等待写进运行/一路的状态，界面上可见（不变量 4）。 */
@@ -303,14 +314,49 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 
   // ---------- 团队研讨：第 2 步里、规格之前（ADR-0023） ----------
 
-  function agentCard(ctx: RunContext, role: TeamRole, part: AgentCard['part']): AgentCard {
+  /** 研讨的调用钩子：运行状态上照旧写（顶栏的显示不变），再把排队、重试与实时思路写在这一张卡片上——
+   *  两位同时请的时候运行状态只有一份，说不清是谁在等、谁在想（团队研讨架构设计 §2.3）。 */
+  function cardHooks(ctx: RunContext, cardId: string): CallHooks {
+    const base = hooksFor(ctx)
+    const write = (fn: (a: AgentCard) => void) =>
+      void updateCard(ctx.projectId, cardId, (c) => setAgent(c, fn)).catch(() => undefined)
+    // 实时思路：只是读出模型本来就在输出的思考流，不增加调用；开关关着就不采集，钩子不会被调用
+    const onThought: CallHooks['onThought'] = (state) =>
+      write((a) => {
+        a.thought = state
+      })
+    return {
+      ...base,
+      ...(config.deliberationLiveThought ? { onThought } : {}),
+      onQueue: (position) => {
+        base.onQueue(position)
+        write((a) => {
+          a.queuePosition = position
+        })
+      },
+      onRetry: (attempt, nextAt) => {
+        base.onRetry(attempt, nextAt)
+        write((a) => {
+          a.retry = { attempt, max: config.limits.retries, nextAt }
+        })
+      },
+      onWait: (startedAt) => {
+        base.onWait(startedAt)
+        if (!startedAt)
+          write((a) => {
+            a.retry = null
+          })
+      },
+    }
+  }
+  function agentCard(ctx: RunContext, role: TeamRole, part: AgentCard['part'], status: AgentCard['status'] = 'running'): AgentCard {
     return {
       id: randomUUID(),
       createdAt: iso(),
       runId: ctx.runId,
       kind: 'agent',
       source: ctx.source,
-      status: 'running',
+      status,
       role,
       part,
       text: '',
@@ -320,6 +366,26 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 
   function setAgent(card: Card, fn: (c: AgentCard) => void): void {
     if (card.kind === 'agent') fn(card)
+  }
+
+  /** 调用结束时的收尾：卡片上不再有排队、重试与思路（钩子都在调用返回之前报完，之后不会再改这张卡片）。 */
+  function endCall(a: AgentCard): void {
+    a.queuePosition = null
+    a.retry = null
+    a.thought = null
+  }
+
+  /** 一位角色开始被请教：卡片转为进行中，还在排队的往前挪一位。 */
+  async function startAgentCard(ctx: RunContext, cardId: string): Promise<void> {
+    await store.update(ctx.projectId, (p) => {
+      let waiting = 0
+      for (const c of p.cards) {
+        if (c.kind !== 'agent' || c.runId !== ctx.runId || c.part !== 'perspective') continue
+        if (c.id === cardId) setAgent(c, (a) => { a.status = 'running'; a.queuePosition = null })
+        else setAgent(c, (a) => { if (a.status === 'queued') a.queuePosition = ++waiting })
+      }
+      return null
+    })
   }
 
   /** 一次研讨调用失败时收尾那一张卡片：停止与超时是"已停止"，其余是"失败"并写明原因与下一步。 */
@@ -336,9 +402,10 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
             : t(ctx.lang).agentFailedGeneric
     await updateCard(ctx.projectId, cardId, (c) =>
       setAgent(c, (a) => {
-        if (a.status !== 'running') return
+        if (a.status !== 'running' && a.status !== 'queued') return
         a.status = stopped ? 'stopped' : 'failed'
         a.text = text
+        endCall(a)
       }),
     )
   }
@@ -351,17 +418,19 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
     return e.category === 'transient' || e.category === 'rate-limit' || e.category === 'queue-timeout'
   }
 
-  /** 研讨：简报 → 名单上的每一位 → 把已有的内容交给规格那一次调用。任何一段失败都不影响规格。 */
-  async function deliberate(ctx: RunContext): Promise<{ brief: string; perspectives: Perspective[] }> {
+  /** 研讨：简报 → 名单上的每一位（两位同时请）→ 把已有的内容交给规格那一次调用。任何一段失败都不影响规格。 */
+  async function deliberate(ctx: RunContext): Promise<{ brief: string; perspectives: Perspective[] } | null> {
+    // 一开始就是演示模式：这一次模型调用注定失败，随后的规格调用会触发切换、从第 2 步用演示数据重来（不变量 6）。
+    // 所以这里不出卡片，免得留下一张注定失败的卡片。
+    if (ctx.demoFromStart && ctx.brain.source !== 'demo') return null
     await setRunProgress(ctx, 2, t(ctx.lang).stepActivity(2, t(ctx.lang).deliberating))
-    const hooks = hooksFor(ctx)
     const briefCard = agentCard(ctx, 'main', 'brief')
     await addCard(ctx.projectId, briefCard)
     let brief: BriefOut
     try {
       ensureTime(ctx)
       await emitDemoDelay(ctx)
-      brief = await ctx.brain.brief({ text: ctx.messageText, language: ctx.lang, signal: ctx.signal, hooks, budget: ctx.budget })
+      brief = await ctx.brain.brief({ text: ctx.messageText, language: ctx.lang, signal: ctx.signal, hooks: cardHooks(ctx, briefCard.id), budget: ctx.budget })
     } catch (e) {
       await settleAgentCard(ctx, briefCard.id, e)
       if (!optionalFailure(e)) throw e
@@ -372,48 +441,77 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
         a.text = brief.brief
         a.invited = brief.roles
         a.status = 'done'
+        endCall(a)
       }),
     )
 
-    const perspectives: Perspective[] = []
-    for (const role of brief.roles) {
-      const card = agentCard(ctx, role, 'perspective')
-      await addCard(ctx.projectId, card)
-      if (ctx.budget.limit - ctx.budget.used - 1 < RESERVE_FOR_ASSEMBLY) {
-        await updateCard(ctx.projectId, card.id, (c) =>
-          setAgent(c, (a) => {
-            a.status = 'failed'
-            a.text = t(ctx.lang).agentNotConsulted
-          }),
-        )
-        continue
-      }
-      try {
-        ensureTime(ctx)
-        await emitDemoDelay(ctx)
-        const said = await ctx.brain.perspective({
-          text: ctx.messageText,
-          brief: brief.brief,
-          role,
-          language: ctx.lang,
-          signal: ctx.signal,
-          hooks,
-          budget: ctx.budget,
-        })
-        await updateCard(ctx.projectId, card.id, (c) =>
-          setAgent(c, (a) => {
-            a.text = said.point
-            a.note = said.note
-            a.status = 'done'
-          }),
-        )
-        perspectives.push({ role, ...said })
-      } catch (e) {
-        await settleAgentCard(ctx, card.id, e)
-        if (!optionalFailure(e)) throw e
+    // 名单上的卡片一次出齐：前两位进行中，其余排队中（位置是这一次研讨里的次序；轮到它、进了平台队列之后，位置改由通道报）
+    const line = brief.roles.map((role, i) => {
+      const card = agentCard(ctx, role, 'perspective', i < TEAM_WORKERS ? 'running' : 'queued')
+      if (card.status === 'queued') card.queuePosition = i - TEAM_WORKERS + 1
+      return { role, card, said: null as Perspective | null }
+    })
+    await store.update(ctx.projectId, (p) => {
+      p.cards.push(...line.map((s) => s.card))
+      return null
+    })
+
+    // 两位同时请：各自从名单里领下一位。停止、超时与 Key 类的错误不吞：记下第一份，等另一位的调用收尾后交给主流程
+    let taken = 0
+    let fatal: { error: unknown } | null = null
+    const ask = async (): Promise<void> => {
+      while (fatal === null && taken < line.length) {
+        const slot = line[taken++]!
+        try {
+          ensureTime(ctx)
+          await emitDemoDelay(ctx)
+          await startAgentCard(ctx, slot.card.id)
+          // 额度：这一次调用之后，剩余的额度还要够汇总调用一次加重试一次（BR-21）。检查与调用之间没有等待——
+          // 大脑在调用一开始就把这一次记进额度，所以另一位到这里时看到的是已经计过的数，不会一起超支
+          if (ctx.budget.limit - ctx.budget.used - 1 < RESERVE_FOR_ASSEMBLY) {
+            await updateCard(ctx.projectId, slot.card.id, (c) =>
+              setAgent(c, (a) => {
+                a.status = 'failed'
+                a.text = t(ctx.lang).agentNotConsulted
+                endCall(a)
+              }),
+            )
+            continue
+          }
+          const said = await ctx.brain.perspective({
+            text: ctx.messageText,
+            brief: brief.brief,
+            role: slot.role,
+            language: ctx.lang,
+            signal: ctx.signal,
+            hooks: cardHooks(ctx, slot.card.id),
+            budget: ctx.budget,
+          })
+          await updateCard(ctx.projectId, slot.card.id, (c) =>
+            setAgent(c, (a) => {
+              a.text = said.point
+              a.note = said.note
+              a.status = 'done'
+              endCall(a)
+            }),
+          )
+          slot.said = { role: slot.role, ...said }
+        } catch (e) {
+          await settleAgentCard(ctx, slot.card.id, e)
+          if (!optionalFailure(e)) fatal ??= { error: e }
+        }
       }
     }
-    return { brief: brief.brief, perspectives }
+    await Promise.all(Array.from({ length: TEAM_WORKERS }, ask))
+    // 赋值发生在上面的闭包里，类型收窄跟不到：取一份显式类型的引用再用
+    const fatalError = fatal as { error: unknown } | null
+    if (fatalError) {
+      // 还没轮到的卡片跟着收尾：停止与超时是"已停止"，其余是"失败"
+      for (const slot of line) await settleAgentCard(ctx, slot.card.id, fatalError.error)
+      throw fatalError.error
+    }
+    // 卡片按名单顺序排，意见也按名单顺序交给规格：谁先说完不影响
+    return { brief: brief.brief, perspectives: line.flatMap((s) => (s.said ? [s.said] : [])) }
   }
 
   function noticeCard(ctx: RunContext, text: string, tone: 'info' | 'warning' | 'error'): Card {
@@ -613,7 +711,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
     if (specCard && specCard.kind === 'spec') {
       spec = { title: specCard.title, goal: specCard.goal, points: specCard.points, criteria: specCard.criteria, outOfScope: specCard.outOfScope }
     } else if (specCard && specCard.kind === 'changeSpec') {
-      change = { summary: specCard.summary, changes: specCard.changes, criteria: specCard.criteria, patch: [] }
+      change = { summary: specCard.summary, changes: specCard.changes, criteria: specCard.criteria, patch: specCard.patch ?? [] }
     }
     let plan: PlanData | null = null
     if (planCard && planCard.kind === 'plan') {
@@ -796,6 +894,11 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
       ctx.change = { summary: out.summary, changes: out.changes, criteria: out.criteria, patch: out.patch }
       ctx.verification = out.verification
       ctx.brainReport = out.report ?? null
+      // 验证项随运行落库：先计划会在批准上挂起，恢复的运行靠它重建上下文（与首次生成的写法一致）
+      await store.update(ctx.projectId, (p) => {
+        if (p.run?.id === ctx.runId) p.run.verificationPlan = out.verification
+        return null
+      })
       await emitDemoDelay(ctx)
       await addCard(ctx.projectId, {
         id: randomUUID(),
@@ -807,7 +910,33 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
         summary: out.summary,
         changes: out.changes,
         criteria: out.criteria,
+        patch: out.patch,
       })
+      if (ctx.mode === 'race') {
+        // 跟进轮赛马（ADR-0028 B6）：变更规格共用这一次判定，两路各出各的补丁实现
+        await startEditRace(ctx)
+        return true
+      }
+      if (ctx.mode === 'plan' || ctx.mode === 'plan-race') {
+        // 跟进轮先计划（ADR-0028）：变更计划随判定一起出（补丁已在手但尚未应用），批准前不打补丁；
+        // 计划从判定的变更清单派生，不增加一次模型调用
+        await emitDemoDelay(ctx)
+        await addCard(ctx.projectId, {
+          id: randomUUID(),
+          createdAt: iso(),
+          runId: ctx.runId,
+          kind: 'plan',
+          source: ctx.source,
+          status: 'waiting',
+          summary: out.summary,
+          steps: out.changes.map((title) => ({ title, detail: '' })),
+          decisions: [],
+          verification: out.verification.checks.map((check) => ({ criterion: check.criterion, how: '' })),
+          answerText: null,
+        })
+        await setRunProgress(ctx, 3, t(ctx.lang).stepActivity(3))
+        return false
+      }
       await setRunProgress(ctx, 4, t(ctx.lang).stepActivity(4))
       return false
     }
@@ -823,6 +952,10 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
     const team = seen?.brief ? { brief: seen.brief, perspectives: seen.perspectives } : undefined
     const assemblyCard = seen ? agentCard(ctx, 'main', 'assembly') : null
     if (assemblyCard) await addCard(ctx.projectId, assemblyCard)
+    // 研讨之后是主助手写规格：运行状态跟着从"团队正在商量"换到"正在写规格"，两条路都写，界面设计 §9。
+    await setRunProgress(ctx, 2, t(ctx.lang).stepActivity(2, t(ctx.lang).writingSpec))
+    // 有汇总卡时，这一次调用的排队、重试与实时思路也写在汇总卡上（规格那一次调用本身就是汇总）
+    const specHooks = assemblyCard ? cardHooks(ctx, assemblyCard.id) : hooks
     let out: SpecOut
     try {
       out = await ctx.brain.spec({
@@ -830,7 +963,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
         mode: ctx.mode,
         language: ctx.lang,
         signal: ctx.signal,
-        hooks,
+        hooks: specHooks,
         budget: ctx.budget,
         ...(team ?? {}),
       })
@@ -844,6 +977,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
           a.text = out.assembly?.summary ?? ''
           a.dispositions = out.assembly?.dispositions ?? []
           a.status = 'done'
+          endCall(a)
         }),
       )
     }
@@ -867,8 +1001,8 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
     if (ctx.brain.source === 'demo' && out.fallbackNotice) {
       await addCard(ctx.projectId, noticeCard(ctx, t(ctx.lang).demoNoExample(out.fallbackNotice), 'info'))
     }
-    if (ctx.mode === 'plan' && out.question) {
-      // Plan 模式：问题与规格一起出；运行挂在"等待用户"上（等待用户没有时长上限，BR-14）
+    if ((ctx.mode === 'plan' || ctx.mode === 'plan-race') && out.question) {
+      // 先计划的两种组合：问题与规格一起出；运行挂在"等待用户"上（等待用户没有时长上限，BR-14）
       await emitDemoDelay(ctx)
       await addCard(ctx.projectId, {
         id: randomUUID(),
@@ -894,9 +1028,27 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
     return false
   }
 
-  /** 第 3 步：计划。Plan 模式挂在问题与批准上；Build 出一张活动卡片，不展示计划。 */
+  /** 第 3 步：计划。Plan 模式挂在问题与批准上；计划赛马在问答落定后把这一步交给两路；Build 出一张活动卡片，不展示计划。 */
   async function doPlanStep(ctx: RunContext): Promise<'continue' | 'suspended' | 'finished'> {
-    if (ctx.mode === 'plan') {
+    if (ctx.kind === 'edit' || ctx.kind === 'question') {
+      // 跟进轮先计划（ADR-0028）：变更计划已在第 2 步随变更规格一起出，这里只做批准闸门；
+      // 拒绝由 decide 处理（运行直接终止），走到这里的计划卡只会是 waiting 或 approved
+      const card = [...((await store.get(ctx.projectId))?.cards ?? [])].reverse().find(
+        (c) => c.runId === ctx.runId && c.kind === 'plan',
+      )
+      if (card && card.kind === 'plan' && card.status === 'waiting') {
+        await suspendFor(ctx, 'approval')
+        return 'suspended'
+      }
+      if (ctx.mode === 'plan-race') {
+        // 跟进轮同勾（ADR-0028）：变更计划批准后，两路赛马实施这次修改
+        await startEditRace(ctx)
+        return 'suspended'
+      }
+      await setRunProgress(ctx, 4, t(ctx.lang).stepActivity(4))
+      return 'continue'
+    }
+    if (ctx.mode === 'plan' || ctx.mode === 'plan-race') {
       if (!ctx.plan) {
         const answered = ctx.question === null || (await questionSettled(ctx.projectId, ctx.runId))
         if (!answered) {
@@ -904,6 +1056,11 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
           return 'suspended'
         }
         const answerText = await currentAnswerText(ctx.projectId, ctx.runId)
+        if (ctx.mode === 'plan-race') {
+          // 计划赛马：规格与问答共用，两路并行各出一份计划（ADR-0028）
+          await startPlanRace(ctx, answerText)
+          return 'suspended'
+        }
         const out = await ctx.brain.plan({
           text: ctx.messageText,
           spec: ctx.spec!,
@@ -990,6 +1147,8 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
     let truncated = false
     let buildSteps: BuildStepText[] | null = null
     let report: ReportData | null = null
+    // 从草稿继续的修复调用带的判断（ADR-0029）：写进"修改代码"那张卡片
+    let diagnosis: string | null = null
 
     if (isPatchRun) {
       const base = ctx.reuse.baseHtml ?? (await loadBaseHtml(ctx.projectId, ctx.fromDraftId))
@@ -1018,6 +1177,9 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
           const result = applyPatches(base ?? '', out.patch)
           applied = { html: result.html, errors: result.errors }
           patchCount = out.patch.length
+          diagnosis = out.diagnosis ?? null
+          // 补丁命中了才看修订：补丁都没打上，这一轮的产出不可信
+          if (result.errors.length === 0) await applyVerificationRevision(ctx, out)
         } else {
           applied = { html: out.html, errors: [] }
           patchCount = 0
@@ -1044,7 +1206,10 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
             ctx,
             t(ctx.lang).editCode,
             ctx.change?.summary ?? '',
-            patchCount > 0 ? [t(ctx.lang).patchItem(patchCount)] : [t(ctx.lang).genCodeItem(Buffer.byteLength(html, 'utf8'))],
+            [
+              ...(diagnosis ? [t(ctx.lang).diagnosisItem(diagnosis)] : []),
+              patchCount > 0 ? t(ctx.lang).patchItem(patchCount) : t(ctx.lang).genCodeItem(Buffer.byteLength(html, 'utf8')),
+            ],
           ),
         )
       }
@@ -1120,14 +1285,27 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 
   /**
    * 构建层检查不通过时自动修复一次（ADR-0021）：拦下的问题原因明确、修法机械（写了 localStorage、缺定位名……），
-   * 不值得让使用者手点"从草稿继续"。只接受补丁，修改与继续尤其如此（不变量 5）；补丁命中不了或修完仍不通过，
+   * 不值得让使用者手点"从草稿继续"。只接受补丁，修改与继续尤其如此（不变量 5）；补丁命中不了，
    * 按原来的方式进草稿。整个过程出卡片，看得见。
+   *
+   * 一次修复之后仍不通过、或行为层验证不通过时，再自动恢复，最多 AUTO_RECOVER_ROUNDS 轮（ADR-0029）：
+   * 恢复调用先判断是代码没做到还是验证项写错了，判断写进这张卡片；判为验证项写错时给出的修订要先过核对。
    */
-  async function autoRepair(ctx: RunContext, failedItems: string[]): Promise<'repaired' | 'failed'> {
-    if (ctx.autoRepairs >= 1 || ctx.source === 'demo' || ctx.html === null) return 'failed'
+  async function autoRepair(ctx: RunContext, failedItems: string[], stage: 'check' | 'verification' = 'check'): Promise<'repaired' | 'failed'> {
+    // 构建层检查那一条保留 ADR-0021 的一次修复，再加自动继续的轮数；行为层验证只用自动继续的轮数。
+    // 赛马的每一路暂不自动继续（两路并行，先各留原来那一次修复）
+    const rounds = ctx.laneId ? 0 : deps.config.limits.autoRecoverRounds
+    if (ctx.autoRepairs >= (stage === 'check' ? 1 + rounds : rounds) || ctx.source === 'demo' || ctx.html === null) return 'failed'
     ctx.autoRepairs += 1
+    const text = t(ctx.lang)
+    const card = activityCard(
+      ctx,
+      ctx.autoRepairs === 1 ? text.autoRepair : text.autoRepairRound(ctx.autoRepairs),
+      stage === 'check' ? text.autoRepairDetail : text.autoRecoverDetail,
+      failedItems,
+    )
     await emitDemoDelay(ctx)
-    await addCard(ctx.projectId, activityCard(ctx, t(ctx.lang).autoRepair, t(ctx.lang).autoRepairDetail, failedItems))
+    await addCard(ctx.projectId, card)
     let out: RepairOut
     try {
       out = await ctx.brain.repair({
@@ -1162,7 +1340,27 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
     ctx.html = html
     ctx.truncated = false
     await store.writeArtifact(`r:${ctx.runId}`, html)
+    // 判断写回这张卡片；验证项的修订核对之后才采用（ADR-0029）
+    if ('patch' in out) {
+      const lines = [...(out.diagnosis ? [text.diagnosisItem(out.diagnosis)] : []), text.patchItem(out.patch.length)]
+      await updateCard(ctx.projectId, card.id, (c) => {
+        if (c.kind === 'activity') c.items.push(...lines)
+      })
+      await applyVerificationRevision(ctx, out)
+    }
     return 'repaired'
+  }
+
+  /** 验证项的修订（ADR-0029）：核对通过才采用并出卡片说明；不采用也出卡片说明，不悄悄丢掉。 */
+  async function applyVerificationRevision(ctx: RunContext, out: RepairOut): Promise<void> {
+    if (!('patch' in out) || out.verification === undefined) return
+    const revised = revisedVerificationPlan(ctx.verification, out.verification)
+    if (revised === null) {
+      await addCard(ctx.projectId, noticeCard(ctx, t(ctx.lang).verificationRevisionRejected, 'warning'))
+      return
+    }
+    ctx.verification = revised
+    await addCard(ctx.projectId, noticeCard(ctx, t(ctx.lang).verificationRevised, 'info'))
   }
 
   /** 第 5 步：构建层检查（八项）；不通过就自动修复一次再查一遍，仍不通过才进草稿。 */
@@ -1171,41 +1369,76 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
       const items = await recordBuildCheck(ctx)
       if (allPassed(items)) break
       const failed = items.filter((i) => !i.passed).map((i) => `${i.label}：${i.detail}`)
+      ctx.lastFailedItems = failed
       if ((await autoRepair(ctx, failed)) !== 'repaired') throw new BuildCheckFailed(failed)
     }
     await setRunProgress(ctx, 6, t(ctx.lang).stepActivity(6))
   }
 
-  /** 第 6 步：行为层验证。挂起等浏览器交回结果；等到运行的时间上限为止（BR-14）。 */
+  /**
+   * 第 6 步：行为层验证。挂起等浏览器交回结果；等到运行的时间上限为止（BR-14）。
+   * 不通过时先判断再恢复、再验证，最多 AUTO_RECOVER_ROUNDS 轮（ADR-0029）；演示数据不自动恢复，照旧直接进草稿。
+   */
   async function doVerifyStep(ctx: RunContext): Promise<void> {
-    const project = await store.get(ctx.projectId)
-    const existing = project?.cards.find((c) => c.kind === 'verification' && c.runId === ctx.runId && !ctx.laneId)
-    if (!existing) {
-      await store.update(ctx.projectId, (p) => {
-        if (p.run?.id === ctx.runId) {
-          p.run.artifactRef = `r:${ctx.runId}`
-          p.run.verificationPlan = ctx.verification
-          p.run.status = 'waiting'
-          p.run.waitingFor = 'verification'
-          p.run.step = 6
-        }
-        return null
-      })
-      await emitDemoDelay(ctx)
-      await addCard(ctx.projectId, {
-        id: randomUUID(),
-        createdAt: iso(),
-        runId: ctx.runId,
-        kind: 'verification',
-        source: ctx.source,
-        status: 'running',
-        items: [],
-        criteria: [],
-      })
+    await enterVerification(ctx)
+    for (;;) {
+      ensureTime(ctx)
+      const report = await waitForVerification(ctx, ctx.runId)
+      try {
+        await applyVerificationReport(ctx, report)
+        return
+      } catch (e) {
+        // 浏览器端中止（沙箱不可用、动作超时）：页面里跑不下去，再让模型改代码也验不了，直接进草稿
+        if (!(e instanceof VerificationFailed) || report.aborted || ctx.source === 'demo' || ctx.html === null) throw e
+        // 等待验证的状态先收掉：接下来是在等模型，不是在等浏览器
+        await store.update(ctx.projectId, (p) => {
+          if (p.run?.id === ctx.runId) {
+            p.run.status = 'running'
+            p.run.waitingFor = null
+          }
+          return null
+        })
+        // 轮数用完、补丁命中不了、额度不够：autoRepair 回 failed，照旧带着没通过的项进草稿
+        if ((await autoRepair(ctx, e.failedItems, 'verification')) !== 'repaired') throw e
+        await doCheckStep(ctx)
+        await enterVerification(ctx)
+      }
     }
-    ensureTime(ctx)
-    const report = await waitForVerification(ctx, ctx.runId)
-    await applyVerificationReport(ctx, report)
+  }
+
+  /**
+   * 进入（或重新进入）等待验证：记下这一轮的验证项与产物，运行上的 verifyAttempt 加一——
+   * 浏览器按它区分做过的目标，同一轮运行里才会再执行一次。服务重启后恢复的运行带着已有的验证卡片
+   * 重新进入，不重复出卡片。
+   */
+  async function enterVerification(ctx: RunContext): Promise<void> {
+    const project = await store.get(ctx.projectId)
+    const cards = project?.cards.filter((c) => c.kind === 'verification' && c.runId === ctx.runId && !ctx.laneId).length ?? 0
+    const attempt = ctx.verifyAttempt === undefined ? Math.max(cards, 1) : cards + 1
+    ctx.verifyAttempt = attempt
+    await store.update(ctx.projectId, (p) => {
+      if (p.run?.id === ctx.runId) {
+        p.run.artifactRef = `r:${ctx.runId}`
+        p.run.verificationPlan = ctx.verification
+        p.run.status = 'waiting'
+        p.run.waitingFor = 'verification'
+        p.run.step = 6
+        p.run.verifyAttempt = attempt
+      }
+      return null
+    })
+    if (attempt <= cards) return
+    await emitDemoDelay(ctx)
+    await addCard(ctx.projectId, {
+      id: randomUUID(),
+      createdAt: iso(),
+      runId: ctx.runId,
+      kind: 'verification',
+      source: ctx.source,
+      status: 'running',
+      items: [],
+      criteria: [],
+    })
   }
 
   function waitForVerification(ctx: RunContext, key: string): Promise<VerificationReport> {
@@ -1252,7 +1485,10 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
     const ok = items.every((i) => i.passed) && criteria.every((c) => c.passed)
     ctx.results = report.results
     const project = await store.get(ctx.projectId)
-    const card = project?.cards.find((c) => c.kind === 'verification' && (ctx.laneId ? c.laneId === ctx.laneId : c.runId === ctx.runId))
+    // 同一轮运行里可能验证过几次（自动恢复之后重新验证）：结果落在最新的一张卡片上
+    const card = [...(project?.cards ?? [])]
+      .reverse()
+      .find((c) => c.kind === 'verification' && (ctx.laneId ? c.laneId === ctx.laneId : c.runId === ctx.runId))
     if (card) {
       await updateCard(ctx.projectId, card.id, (c) => {
         if (c.kind === 'verification') {
@@ -1263,10 +1499,12 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
       })
     }
     if (!ok) {
-      throw new VerificationFailed([
+      const failed = [
         ...items.filter((i) => !i.passed).map((i) => `${i.label}：${i.detail}`),
         ...criteria.filter((c) => !c.passed).map((c) => `${c.text}：${c.error}`),
-      ])
+      ]
+      ctx.lastFailedItems = failed
+      throw new VerificationFailed(failed)
     }
     await setRunProgress(ctx, 7, t(ctx.lang).stepActivity(7))
   }
@@ -1412,7 +1650,10 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
       failedItems = []
     } else if (e instanceof BudgetError) {
       reason = 'runLimit'
-      failedItems = [t(ctx.lang).runLimitItem(ctx.budget.limit)]
+      // 额度是在修这些项的时候用完的：照实列出，不让"超出上限"一句把它们盖住（ADR-0029）。
+      // 这一轮还没来得及查就没了额度（比如判定那一次调用），就只写上限那一句。
+      const pending = ctx.lastFailedItems ?? ctx.reuse.failedItems
+      failedItems = [...pending, t(ctx.lang).runLimitItem(ctx.budget.limit)]
     } else if (e instanceof DeadlineError) {
       reason = 'timeout'
       failedItems = [e.message]
@@ -1564,7 +1805,55 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
     }
   }
 
-  async function driveLane(projectId: string, laneId: string, raceCtx: RunContext, laneIndex: 0 | 1, waitOnly = false): Promise<void> {
+  /** 计划赛马：规格与问答已在主运行完成；两路并行各出一份带 lane 标记的计划卡（ADR-0028）。 */
+  async function startPlanRace(ctx: RunContext, answerText: string | null): Promise<void> {
+    if (!ctx.spec || !ctx.verification) throw new ContentError('计划赛马缺少规格')
+    const laneIds = [randomUUID(), randomUUID()]
+    const project = await store.get(ctx.projectId)
+    const specCard = [...(project?.cards ?? [])].reverse().find((c) => c.runId === ctx.runId && c.kind === 'spec')
+    await store.update(ctx.projectId, (p) => {
+      p.race = {
+        status: 'racing',
+        stage: 'plans',
+        startedAt: iso(),
+        messageCardId: ctx.messageCardId,
+        specCardId: specCard?.id ?? '',
+        sharedPlanCardId: null,
+        lanes: laneIds.map((id, index) => ({
+          id,
+          index: index as 0 | 1,
+          source: ctx.source,
+          status: 'running',
+          step: 3,
+          activity: t(ctx.lang).stepActivity(3),
+          retry: null,
+          modelWait: null,
+          queuePosition: null,
+          failedCount: 0,
+          best: false,
+          title: t(ctx.lang).laneTitle(index as 0 | 1),
+          artifactRef: null,
+          verificationPlan: ctx.verification,
+          report: null,
+          draftId: null,
+        })),
+        selectedLaneId: null,
+      }
+      if (p.run?.id === ctx.runId) p.run = null
+      return null
+    })
+    void drivePlanLane(ctx.projectId, laneIds[0]!, ctx, 0, answerText)
+    void drivePlanLane(ctx.projectId, laneIds[1]!, ctx, 1, answerText)
+  }
+
+  /** 计划赛马的一路：只跑计划，产出即通过；失败按一路失败处理（草稿停在计划步）。 */
+  async function drivePlanLane(
+    projectId: string,
+    laneId: string,
+    raceCtx: RunContext,
+    laneIndex: 0 | 1,
+    answerText: string | null,
+  ): Promise<void> {
     if (laneActive.has(laneId)) return
     laneActive.add(laneId)
     const controller = beginExec(projectId)
@@ -1596,6 +1885,163 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
         reuse: { spec: raceCtx.spec, plan: null, verification: raceCtx.verification, failedItems: [], baseHtml: null },
       }
       try {
+        // 与构建路同法：模型不可用时这一路切演示大脑再来一次（不变量 6）
+        for (let pass = 0; ; pass++) {
+          try {
+            const out = await ctx.brain.plan({
+              text: ctx.messageText,
+              spec: ctx.spec!,
+              answer: answerText,
+              raceLane: laneIndex,
+              language: ctx.lang,
+              signal: ctx.signal,
+              hooks: hooksFor(ctx),
+              budget: ctx.budget,
+            })
+            ctx.plan = out.plan
+            await emitDemoDelay(ctx)
+            await addCard(ctx.projectId, {
+              id: randomUUID(),
+              createdAt: iso(),
+              runId: laneId,
+              laneId,
+              kind: 'plan',
+              source: ctx.source,
+              status: 'waiting',
+              summary: out.plan.summary,
+              steps: out.plan.steps,
+              decisions: out.plan.decisions,
+              verification: out.plan.verification,
+              answerText,
+            })
+            laneResults.set(laneId, { plan: out.plan, criteriaPassed: 0, errorCount: 0, bytes: 0 })
+            await setLane(ctx, { status: 'passed', step: 3 })
+            break
+          } catch (e) {
+            if (pass === 1) throw e
+            if (ctx.signal.aborted) throw e
+            if (e instanceof ModelError && e.category !== 'queue-timeout') {
+              const demoBrain = await getDemoBrain()
+              if (!demoBrain) throw new DemoLimitationError(t(ctx.lang).demoEndNoContent)
+              ctx.source = 'demo'
+              await demoSwitchNotice(ctx)
+              ctx.brain = demoBrain
+              await resetToDemo(ctx)
+              continue
+            }
+            throw e
+          }
+        }
+      } catch (e) {
+        await handleLaneFailure(ctx, e)
+      } finally {
+        laneActive.delete(laneId)
+      }
+      await maybeFinalizeRace(projectId)
+    } finally {
+      endExec(projectId)
+    }
+  }
+
+  /** 计划赛马的确认：选中一路的计划升为主计划，未选一路的卡片退场；随后平台合成"怎么实施？"的问题卡（ADR-0028）。 */
+  async function confirmPlanRace(projectId: string, project: Project, race: RaceState): Promise<void> {
+    const lane = race.lanes.find((l) => l.id === race.selectedLaneId)
+    if (!lane || lane.status !== 'passed') throw new PipelineConflictError('选中的一路没有通过')
+    const specCard = [...project.cards].reverse().find((c) => c.id === race.specCardId)
+    const lang = project.language
+    // 实施运行沿用规格卡所在的运行 id：buildContext 靠它把规格与升主的计划带回上下文
+    const implRunId = specCard?.runId ?? randomUUID()
+    const startedAt = iso()
+    await store.update(projectId, (p) => {
+      const main = p.cards.filter((c) => !c.laneId)
+      const chosen = p.cards.filter((c) => c.laneId === lane.id)
+      for (const c of chosen) {
+        c.laneId = undefined
+        // 选中即批准：升主的计划卡直接标 approved，避免它带着 waiting 流进主对话后出现
+        // 无效的批准/拒绝按钮（真正的决定入口是下面那张"怎么实施"问题卡）
+        if (c.kind === 'plan') {
+          c.runId = implRunId
+          c.status = 'approved'
+        }
+      }
+      // 未选一路的卡片整体退到对话流末尾：计划不是生成物，不进草稿区（ADR-0028）
+      const otherHidden = p.cards.filter((c) => c.laneId !== undefined && c.laneId !== lane.id)
+      p.cards = [...main, ...chosen, ...otherHidden]
+      p.race = null
+      p.run = {
+        id: implRunId,
+        kind: 'first',
+        mode: 'plan-race',
+        source: lane.source,
+        status: 'waiting',
+        step: 4,
+        activity: t(lang).stepActivity(4),
+        waitingFor: 'question',
+        startedAt,
+        deadline: new Date(Date.parse(startedAt) + config.limits.runSeconds * 1000).toISOString(),
+        messageCardId: race.messageCardId,
+        fromDraftId: null,
+        retry: null,
+        modelWait: null,
+        queuePosition: null,
+        artifactRef: null,
+        verificationPlan: race.lanes[0]?.verificationPlan ?? null,
+      }
+      p.cards.push({
+        id: randomUUID(),
+        createdAt: iso(),
+        runId: implRunId,
+        kind: 'question',
+        source: lane.source,
+        status: 'waiting',
+        purpose: 'impl-choice',
+        question: t(lang).implChoiceQuestion,
+        options: [
+          { id: 'single', label: t(lang).implChoiceSingle },
+          { id: 'double', label: t(lang).implChoiceDouble },
+        ],
+        answerId: null,
+      })
+      return null
+    })
+    laneResults.delete(lane.id)
+    const other = race.lanes.find((l) => l.id !== lane.id)
+    if (other) laneResults.delete(other.id)
+  }
+
+
+  async function driveLane(projectId: string, laneId: string, raceCtx: RunContext, laneIndex: 0 | 1, waitOnly = false): Promise<void> {
+    if (laneActive.has(laneId)) return
+    laneActive.add(laneId)
+    const controller = beginExec(projectId)
+    try {
+      const project = await store.get(projectId)
+      const lane = project?.race?.lanes.find((l) => l.id === laneId)
+      if (!project?.race || !lane) return
+      const ctx: RunContext = {
+        ...raceCtx,
+        runId: laneId,
+        laneId,
+        raceLane: laneIndex,
+        signal: controller.signal,
+        budget: { used: 0, limit: config.limits.callsFirst },
+        step: lane.step,
+        brain: await brainFor(lane.source),
+        source: lane.source,
+        plan: null,
+        change: null,
+        html: null,
+        truncated: false,
+        patchErrors: [],
+        appliedPatchCount: null,
+        autoRepairs: 0,
+        buildSteps: null,
+        brainReport: null,
+        question: null,
+        results: [],
+        reuse: { spec: raceCtx.spec, plan: raceCtx.reuse.plan, verification: raceCtx.verification, failedItems: [], baseHtml: null },
+      }
+      try {
         if (waitOnly) {
           // 服务重启后的恢复：这一路已经在等浏览器，重新挂等
           ensureTime(ctx)
@@ -1616,10 +2062,10 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
     }
   }
 
-  async function runLaneStepsWithFallback(ctx: RunContext): Promise<void> {
+  async function runLaneStepsWithFallback(ctx: RunContext, work: (ctx: RunContext) => Promise<void> = runLaneSteps): Promise<void> {
     for (let pass = 0; pass < 2; pass++) {
       try {
-        await runLaneSteps(ctx)
+        await work(ctx)
         return
       } catch (e) {
         if (pass === 1) throw e
@@ -1638,25 +2084,34 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
     }
   }
 
-  /** 一路走第 3 到 7 步：计划、构建、检查、验证（等浏览器）、验收。 */
+  /** 一路走第 3 到 7 步：计划、构建、检查、验证（等浏览器）、验收。计划赛马确认后的两路共用选中的计划，不再各自规划。 */
   async function runLaneSteps(ctx: RunContext): Promise<void> {
     await setLane(ctx, { activity: t(ctx.lang).stepActivity(3) })
-    const plan = await ctx.brain.plan({
-      text: ctx.messageText,
-      spec: ctx.spec!,
-      answer: null,
-      raceLane: ctx.raceLane,
-      language: ctx.lang,
-      signal: ctx.signal,
-      hooks: hooksFor(ctx),
-      budget: ctx.budget,
-    })
-    ctx.plan = plan.plan
-    await emitDemoDelay(ctx)
-    await addCard(
-      ctx.projectId,
-      activityCard(ctx, t(ctx.lang).planTitle, plan.plan.summary, plan.plan.steps.map((s) => `${s.title}：${s.detail}`)),
-    )
+    if (ctx.reuse.plan) {
+      ctx.plan = ctx.reuse.plan
+      await emitDemoDelay(ctx)
+      await addCard(
+        ctx.projectId,
+        activityCard(ctx, t(ctx.lang).planTitle, `${t(ctx.lang).sharedPlanNote}：${ctx.plan.summary}`, ctx.plan.steps.map((s) => `${s.title}：${s.detail}`)),
+      )
+    } else {
+      const plan = await ctx.brain.plan({
+        text: ctx.messageText,
+        spec: ctx.spec!,
+        answer: null,
+        raceLane: ctx.raceLane,
+        language: ctx.lang,
+        signal: ctx.signal,
+        hooks: hooksFor(ctx),
+        budget: ctx.budget,
+      })
+      ctx.plan = plan.plan
+      await emitDemoDelay(ctx)
+      await addCard(
+        ctx.projectId,
+        activityCard(ctx, t(ctx.lang).planTitle, plan.plan.summary, plan.plan.steps.map((s) => `${s.title}：${s.detail}`)),
+      )
+    }
     await setRunProgress(ctx, 4, t(ctx.lang).stepActivity(4))
     ensureTime(ctx)
     const out = await ctx.brain.code({
@@ -1686,6 +2141,12 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
       await emitDemoDelay(ctx)
       await addCard(ctx.projectId, activityCard(ctx, step.title, step.detail, step.items))
     }
+    await runLaneTail(ctx)
+  }
+
+  /** 两路共用的第 5–7 步：构建层检查（含自动修复一次）、行为层验证（等浏览器）、验收；通过后记一路的结果（ADR-0028 B6 起，构建路与编辑路共用）。 */
+  async function runLaneTail(ctx: RunContext): Promise<void> {
+    if (ctx.html === null) throw new ContentError('这一路没有产出内容')
     await store.writeArtifact(`r:${ctx.runId}`, ctx.html)
     await setRunProgress(ctx, 5, t(ctx.lang).stepActivity(5))
     ensureTime(ctx)
@@ -1693,6 +2154,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
       const items = await recordBuildCheck(ctx)
       if (allPassed(items)) break
       const failed = items.filter((i) => !i.passed).map((i) => `${i.label}：${i.detail}`)
+      ctx.lastFailedItems = failed
       if ((await autoRepair(ctx, failed)) !== 'repaired') throw new BuildCheckFailed(failed)
     }
     await store.update(ctx.projectId, (p) => {
@@ -1723,6 +2185,136 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
     await setRunProgress(ctx, 7, t(ctx.lang).stepActivity(7))
     await doAcceptanceStep(ctx)
     await setLanePassed(ctx, report)
+  }
+
+  /** 编辑赛马（ADR-0028 B6）：同一句修改、两路各判一次各出各的补丁，以当前版本为底；变更规格已由主运行出好。 */
+  async function startEditRace(ctx: RunContext): Promise<void> {
+    const laneIds = [randomUUID(), randomUUID()]
+    const project = await store.get(ctx.projectId)
+    const specCard = [...(project?.cards ?? [])].reverse().find((c) => c.runId === ctx.runId && c.kind === 'changeSpec')
+    await store.update(ctx.projectId, (p) => {
+      p.race = {
+        status: 'racing',
+        edit: true,
+        startedAt: iso(),
+        messageCardId: ctx.messageCardId,
+        specCardId: specCard?.id ?? '',
+        lanes: laneIds.map((id, index) => ({
+          id,
+          index: index as 0 | 1,
+          source: ctx.source,
+          status: 'running',
+          step: 4,
+          activity: t(ctx.lang).stepActivity(4),
+          retry: null,
+          modelWait: null,
+          queuePosition: null,
+          failedCount: 0,
+          best: false,
+          title: t(ctx.lang).laneTitle(index as 0 | 1),
+          artifactRef: null,
+          verificationPlan: ctx.verification,
+          report: null,
+          draftId: null,
+        })),
+        selectedLaneId: null,
+      }
+      if (p.run?.id === ctx.runId) p.run = null
+      return null
+    })
+    void driveEditLane(ctx.projectId, laneIds[0]!, ctx, 0)
+    void driveEditLane(ctx.projectId, laneIds[1]!, ctx, 1)
+  }
+
+  /** 编辑赛马的一路：以当前版本为底、按这一路自己的判定打补丁，再走两路共用的检查、验证与验收。 */
+  async function driveEditLane(
+    projectId: string,
+    laneId: string,
+    raceCtx: RunContext,
+    laneIndex: 0 | 1,
+    waitOnly = false,
+  ): Promise<void> {
+    if (laneActive.has(laneId)) return
+    laneActive.add(laneId)
+    const controller = beginExec(projectId)
+    try {
+      const project = await store.get(projectId)
+      const lane = project?.race?.lanes.find((l) => l.id === laneId)
+      if (!project?.race || !lane) return
+      const ctx: RunContext = {
+        ...raceCtx,
+        runId: laneId,
+        laneId,
+        raceLane: laneIndex,
+        signal: controller.signal,
+        budget: { used: 0, limit: budgetLimitFor('edit', 'race') },
+        step: lane.step,
+        brain: await brainFor(lane.source),
+        source: lane.source,
+        plan: null,
+        change: null,
+        html: null,
+        truncated: false,
+        patchErrors: [],
+        appliedPatchCount: null,
+        autoRepairs: 0,
+        buildSteps: null,
+        brainReport: null,
+        question: null,
+        results: [],
+        reuse: { spec: raceCtx.reuse.spec, plan: null, verification: raceCtx.verification, failedItems: [], baseHtml: null },
+      }
+      try {
+        if (waitOnly) {
+          // 服务重启后的恢复：这一路已经在等浏览器，重新挂等
+          ensureTime(ctx)
+          const report = await waitForVerification(ctx, laneId)
+          await applyLaneVerification(ctx, report)
+          await setLanePassed(ctx, report)
+        } else {
+          await runLaneStepsWithFallback(ctx, runEditLaneSteps)
+        }
+      } catch (e) {
+        await handleLaneFailure(ctx, e)
+      } finally {
+        laneActive.delete(laneId)
+      }
+      await maybeFinalizeRace(projectId)
+    } finally {
+      endExec(projectId)
+    }
+  }
+
+  /** 编辑赛马一路的第 4 步：判定与补丁各路自己出（raceLane 区分变体），应用后交给共用的尾部。 */
+  async function runEditLaneSteps(ctx: RunContext): Promise<void> {
+    const base = ctx.reuse.baseHtml ?? (await loadBaseHtml(ctx.projectId, null))
+    ctx.reuse.baseHtml = base
+    await emitDemoDelay(ctx)
+    await addCard(ctx.projectId, activityCard(ctx, t(ctx.lang).initWorkspace, t(ctx.lang).initWorkspaceDetail, []))
+    const out = await ctx.brain.edit({
+      text: ctx.messageText,
+      currentHtml: base,
+      spec: ctx.reuse.spec ?? specOf((await store.get(ctx.projectId))!),
+      language: ctx.lang,
+      signal: ctx.signal,
+      hooks: hooksFor(ctx),
+      budget: ctx.budget,
+      raceLane: ctx.raceLane,
+    })
+    if (out.kind === 'question') throw new ContentError('编辑赛马的一路把修改判成了提问')
+    const result = applyPatches(base ?? '', out.patch)
+    ctx.change = { summary: out.summary, changes: out.changes, criteria: out.criteria, patch: out.patch }
+    ctx.verification = out.verification
+    ctx.html = result.html
+    ctx.patchErrors = result.errors
+    ctx.appliedPatchCount = out.patch.length
+    ctx.brainReport = out.report ?? null
+    await emitDemoDelay(ctx)
+    await addCard(
+      ctx.projectId,
+      activityCard(ctx, t(ctx.lang).editCode, out.summary, [t(ctx.lang).patchItem(out.patch.length)]),
+    )
+    await runLaneTail(ctx)
   }
 
   async function applyLaneVerification(ctx: RunContext, report: VerificationReport): Promise<void> {
@@ -1776,7 +2368,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
       bytes: bytes || laneResults.get(ctx.runId)?.bytes || 0,
     })
     const reportData: ReportData = ctx.brainReport ?? {
-      changed: ctx.plan?.steps.map((s) => s.title) ?? [],
+      changed: ctx.plan?.steps.map((s) => s.title) ?? ctx.change?.changes ?? [],
       verified: ctx.results.filter((r) => r.passed).map((r) => r.criterion),
       unverified: [...(ctx.spec?.outOfScope ?? []), t(ctx.lang).reportFixedNarrow, t(ctx.lang).reportSuggestNext],
     }
@@ -1819,7 +2411,10 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
       failedCount = 0
     } else if (e instanceof BudgetError) {
       reason = 'runLimit'
-      failedItems = [t(ctx.lang).runLimitItem(ctx.budget.limit)]
+      // 额度是在修这些项的时候用完的：照实列出，不让"超出上限"一句把它们盖住（ADR-0029）。
+      // 这一轮还没来得及查就没了额度（比如判定那一次调用），就只写上限那一句。
+      const pending = ctx.lastFailedItems ?? ctx.reuse.failedItems
+      failedItems = [...pending, t(ctx.lang).runLimitItem(ctx.budget.limit)]
     } else if (e instanceof DeadlineError) {
       reason = 'timeout'
       failedItems = [e.message]
@@ -1884,7 +2479,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
           plan: laneResults.get(lane.id)?.plan ?? null,
           verificationPlan: lane.verificationPlan,
           source: lane.source,
-          kind: 'first',
+          kind: race.edit ? 'edit' : 'first',
           title: lane.title,
           messageText,
           artifactFrom: lane.artifactRef,
@@ -1915,6 +2510,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
         return
       }
       p.race.status = 'choosing'
+      if (race.stage === 'plans') return // 计划没有可验证的结果，不标 best，由人直接选（ADR-0028）
       const onlyPassedId = passed[0]?.id
       if (passed.length === 1 && onlyPassedId !== undefined) {
         const lane = p.race.lanes.find((l) => l.id === onlyPassedId)
@@ -1951,30 +2547,45 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
     const race = project.race
     if (!race) return null
     const specCard = project.cards.find((c) => c.id === race.specCardId)
-    if (!specCard || specCard.kind !== 'spec') return null
+    const edit = race.edit === true
+    if (!specCard || (edit ? specCard.kind !== 'changeSpec' : specCard.kind !== 'spec')) return null
+    const sharedPlanCard = race.sharedPlanCardId
+      ? project.cards.find((c) => c.id === race.sharedPlanCardId)
+      : undefined
+    const sharedPlan: PlanData | null =
+      sharedPlanCard && sharedPlanCard.kind === 'plan'
+        ? { summary: sharedPlanCard.summary, steps: sharedPlanCard.steps, decisions: sharedPlanCard.decisions, verification: sharedPlanCard.verification }
+        : null
     const userCard = project.cards.find((c) => c.id === race.messageCardId && c.kind === 'user')
     return {
       projectId: project.id,
       runId: race.messageCardId,
-      kind: 'first',
+      kind: edit ? 'edit' : 'first',
       mode: 'race',
       lang: project.language,
       messageCardId: race.messageCardId,
       messageText: userCard && userCard.kind === 'user' ? userCard.text : '',
       fromDraftId: null,
-      deadlineMs: Number.MAX_SAFE_INTEGER,
+      // 同上：MAX_SAFE_INTEGER 会溢出 setTimeout，重启恢复的路等验证时瞬间超时
+      deadlineMs: now() + config.limits.runSeconds * 1000,
       signal: new AbortController().signal,
-      budget: { used: 0, limit: config.limits.callsFirst },
+      budget: { used: 0, limit: edit ? budgetLimitFor('edit', 'race') : config.limits.callsFirst },
       brain: modelBrain,
       source: race.lanes[0]?.source ?? 'demo',
       demoFromStart: noModelFromStart(),
-      step: 3,
-      reuse: { spec: null, plan: null, verification: null, failedItems: [], baseHtml: null },
-      spec: { title: specCard.title, goal: specCard.goal, points: specCard.points, criteria: specCard.criteria, outOfScope: specCard.outOfScope },
+      step: edit ? 4 : 3,
+      reuse: { spec: edit ? specOf(project) : null, plan: sharedPlan, verification: null, failedItems: [], baseHtml: null },
+      spec:
+        specCard.kind === 'spec'
+          ? { title: specCard.title, goal: specCard.goal, points: specCard.points, criteria: specCard.criteria, outOfScope: specCard.outOfScope }
+          : specOf(project),
       verification: race.lanes[0]?.verificationPlan ?? null,
       question: null,
       plan: null,
-      change: null,
+      change:
+        specCard.kind === 'changeSpec'
+          ? { summary: specCard.summary, changes: specCard.changes, criteria: specCard.criteria, patch: specCard.patch ?? [] }
+          : null,
       html: null,
       truncated: false,
       patchErrors: [],
@@ -1999,15 +2610,18 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
         return
       }
       if (project.race && project.race.status === 'racing') {
-        // 服务重启后的恢复：等验证的一路重新挂等；进行中的一路从计划重新走
+        // 服务重启后的恢复：等验证的一路重新挂等；进行中的一路从自己的起点重新走
         const raceCtx = raceContextOf(project)
         if (!raceCtx) return
         for (const lane of project.race.lanes) {
           if (laneActive.has(lane.id)) continue
-          if (lane.status === 'waiting' && lane.artifactRef) {
+          if (lane.status === 'waiting' && lane.artifactRef && !project.race.edit) {
             void driveLane(projectId, lane.id, raceCtx, lane.index, true)
+          } else if (lane.status === 'waiting' && lane.artifactRef) {
+            void driveEditLane(projectId, lane.id, raceCtx, lane.index, true)
           } else if (lane.status === 'running') {
-            void driveLane(projectId, lane.id, raceCtx, lane.index)
+            if (project.race.edit) void driveEditLane(projectId, lane.id, raceCtx, lane.index)
+            else void driveLane(projectId, lane.id, raceCtx, lane.index)
           }
         }
       }
@@ -2033,6 +2647,109 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
       }
       if (optionId !== null && !card.options.some((o) => o.id === optionId)) {
         throw new PipelineConflictError('回答的选项不存在')
+      }
+      if (card.kind === 'question' && card.purpose === 'impl-choice') {
+        // 计划赛马确认后的实施方式：单路接着第 4 步跑；两路以选中计划建赛马（ADR-0028）
+        const single = optionId !== 'double' // 跳过（null）按单路处理：不加增强
+        await store.update(projectId, (p) => {
+          const target = p.cards.find((c) => c.id === cardId)
+          if (target && target.kind === 'question') {
+            target.status = optionId === null ? 'skipped' : 'answered'
+            target.answerId = optionId
+          }
+          if (p.run?.id === run.id) p.run.mode = single ? 'build' : 'race'
+          return null
+        })
+        if (single) {
+          await store.update(projectId, (p) => {
+            if (p.run?.id === run.id) {
+              p.run.status = 'running'
+              p.run.waitingFor = null
+            }
+            return null
+          })
+          void executeRun(projectId)
+          return
+        }
+        const specCard = [...project.cards].reverse().find((c) => c.kind === 'spec')
+        const planCard = [...project.cards].reverse().find((c) => c.kind === 'plan' && c.status !== 'declined')
+        const spec: SpecData | null =
+          specCard && specCard.kind === 'spec'
+            ? { title: specCard.title, goal: specCard.goal, points: specCard.points, criteria: specCard.criteria, outOfScope: specCard.outOfScope }
+            : null
+        const sharedPlan: PlanData | null =
+          planCard && planCard.kind === 'plan'
+            ? { summary: planCard.summary, steps: planCard.steps, decisions: planCard.decisions, verification: planCard.verification }
+            : null
+        const verification: VerificationPlan = run.verificationPlan ?? { checks: [] }
+        const userCard = project.cards.find((c) => c.id === run.messageCardId && c.kind === 'user')
+        const raceCtx: RunContext = {
+          projectId,
+          runId: run.id,
+          kind: 'first',
+          mode: 'race',
+          lang: project.language,
+          messageCardId: run.messageCardId,
+          messageText: userCard && userCard.kind === 'user' ? userCard.text : '',
+          fromDraftId: null,
+          // 注意不能写 MAX_SAFE_INTEGER：sleep 会把它塞进 setTimeout，超过 2^31-1 被当成 1ms，验证等待瞬间超时
+          deadlineMs: now() + config.limits.runSeconds * 1000,
+          signal: new AbortController().signal,
+          budget: { used: 0, limit: config.limits.callsFirst },
+          brain: modelBrain,
+          source: run.source,
+          demoFromStart: noModelFromStart(),
+          step: 4,
+          reuse: { spec, plan: sharedPlan, verification, failedItems: [], baseHtml: null },
+          spec,
+          verification,
+          question: null,
+          plan: sharedPlan,
+          change: null,
+          html: null,
+          truncated: false,
+          patchErrors: [],
+          appliedPatchCount: null,
+          autoRepairs: 0,
+          buildSteps: null,
+          brainReport: null,
+          results: [],
+        }
+        const laneIds = [randomUUID(), randomUUID()]
+        await store.update(projectId, (p) => {
+          p.race = {
+            status: 'racing',
+            stage: 'build',
+            startedAt: iso(),
+            messageCardId: run.messageCardId,
+            specCardId: specCard?.id ?? '',
+            sharedPlanCardId: planCard?.id ?? null,
+            lanes: laneIds.map((id, index) => ({
+              id,
+              index: index as 0 | 1,
+              source: run.source,
+              status: 'running',
+              step: 4,
+              activity: t(project.language).stepActivity(4),
+              retry: null,
+              modelWait: null,
+              queuePosition: null,
+              failedCount: 0,
+              best: false,
+              title: t(project.language).laneTitle(index as 0 | 1),
+              artifactRef: null,
+              verificationPlan: verification,
+              report: null,
+              draftId: null,
+            })),
+            selectedLaneId: null,
+          }
+          if (p.run?.id === run.id) p.run = null
+          return null
+        })
+        void driveLane(projectId, laneIds[0]!, raceCtx, 0)
+        void driveLane(projectId, laneIds[1]!, raceCtx, 1)
+        return
       }
       await store.update(projectId, (p) => {
         const target = p.cards.find((c) => c.id === cardId)
@@ -2127,12 +2844,21 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
       if (!project || !race || race.status !== 'choosing' || !race.selectedLaneId) {
         throw new PipelineConflictError('还没有选择一路，不能确认')
       }
+      if (race.stage === 'plans') {
+        await confirmPlanRace(projectId, project, race)
+        return
+      }
       const lane = race.lanes.find((l) => l.id === race.selectedLaneId)
       if (!lane || lane.status !== 'passed' || !lane.artifactRef) {
         throw new PipelineConflictError('选中的一路没有通过的产物')
       }
       const specCard = [...project.cards].reverse().find((c) => c.id === race.specCardId)
-      const title = specCard && specCard.kind === 'spec' ? specCard.title : lane.title
+      const title =
+        specCard && specCard.kind === 'spec'
+          ? specCard.title
+          : specCard && specCard.kind === 'changeSpec'
+            ? specCard.summary
+            : lane.title
       const html = await store.readArtifact(lane.artifactRef)
       const versionId = randomUUID()
       const versionNumber = (project.versions.reduce((m, v) => Math.max(m, v.number), 0) ?? 0) + 1

@@ -9,7 +9,7 @@ const { t } = useI18n()
 <template>
   <div class="card-enter rounded-lg border border-default bg-elevated p-3">
     <div class="mb-2 flex items-center gap-2">
-      <span class="text-xs text-muted">{{ t('stream.role.answer') }}</span>
+      <StreamAgentSignature role="main" part="answer" />
       <UBadge class="rounded-2xl" v-if="card.source === 'demo'" variant="outline" color="warning" size="md">{{ t('stream.badge.demo') }}</UBadge>
     </div>
     <p class="text-sm">{{ card.text }}</p>

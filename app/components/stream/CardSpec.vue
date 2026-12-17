@@ -10,20 +10,20 @@ const outOpen = ref(false)
 <template>
   <div class="card-enter rounded-lg border border-default bg-elevated p-3">
     <div class="mb-2 flex items-center gap-2">
-      <span class="text-xs text-muted">{{ t('stream.role.spec') }}</span>
+      <StreamAgentSignature role="main" part="spec" />
       <UBadge class="rounded-2xl" v-if="card.source === 'demo'" variant="outline" color="warning" size="md">{{ t('stream.badge.demo') }}</UBadge>
     </div>
     <div class="flex flex-col gap-2 text-sm">
       <div class="flex gap-2">
-        <span class="shrink-0 text-xs font-semibold text-muted">{{ t('stream.spec.goal') }}</span>
+        <span class="flex shrink-0 items-center gap-1 text-xs font-semibold text-muted"><UIcon name="i-lucide-target" class="size-3.5 text-dimmed" />{{ t('stream.spec.goal') }}</span>
         <span>{{ card.goal }}</span>
       </div>
       <div class="flex gap-2">
-        <span class="shrink-0 text-xs font-semibold text-muted">{{ t('stream.spec.points') }}</span>
+        <span class="flex shrink-0 items-center gap-1 text-xs font-semibold text-muted"><UIcon name="i-lucide-list" class="size-3.5 text-dimmed" />{{ t('stream.spec.points') }}</span>
         <span>{{ card.points.join('；') }}</span>
       </div>
       <div class="flex gap-2">
-        <span class="shrink-0 pt-0.5 text-xs font-semibold text-muted">{{ t('stream.spec.criteria') }}</span>
+        <span class="flex shrink-0 items-center gap-1 pt-0.5 text-xs font-semibold text-muted"><UIcon name="i-lucide-list-checks" class="size-3.5 text-dimmed" />{{ t('stream.spec.criteria') }}</span>
         <ul class="min-w-0 flex-1 font-semibold">
           <li v-for="c in card.criteria" :key="c" class="flex gap-1.5 py-0.5">
             <UIcon name="i-lucide-circle" class="mt-1 size-3 shrink-0 text-dimmed" />
@@ -36,6 +36,7 @@ const outOpen = ref(false)
           variant="ghost"
           color="neutral"
           size="sm"
+          icon="i-lucide-ban"
           trailing-icon="i-lucide-chevron-down"
           :label="t('stream.spec.outOfScope')"
           class="-ml-1 px-1 text-xs text-muted"

@@ -105,6 +105,8 @@ export interface EditInput extends BrainIo {
   text: string
   currentHtml: string | null
   spec: SpecData | null
+  /** 编辑赛马里的一路（ADR-0028）：两路各判一次、各出各的补丁，演示数据按它区分变体。 */
+  raceLane?: 0 | 1
 }
 
 export type EditOut =
@@ -133,7 +135,13 @@ export interface RepairInput extends BrainIo {
 
 export type RepairOut =
   | ({ html: string; truncated: boolean } & Pick<CodeOut, 'buildSteps' | 'report'>)
-  | { patch: { find: string; replace: string }[] }
+  | {
+      patch: { find: string; replace: string }[]
+      /** 判断：是代码没做到，还是验证项写错了（ADR-0029）。一句话，写进卡片。 */
+      diagnosis?: string
+      /** 判为验证项写错时给出的修订。外部输入：流水线先核对（只许改步骤），不合规不采用。 */
+      verification?: VerificationPlan
+    }
 
 export interface Brain {
   /** 内容来源：卡片与版本的"演示"标记跟着它走（不变量 6）。 */

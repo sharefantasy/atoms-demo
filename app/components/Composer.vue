@@ -1,12 +1,16 @@
 <script setup lang="ts">
 // 吸底的输入卡片：多行自增高（最多 8 行），回车发送、Shift+回车换行；发送与停止是两个按钮。
+// 顶部带每轮可换的组合选项（ADR-0028）：跟进消息也按这一轮的先计划 × 赛马走。
+import type { Mode } from '#shared/types/platform'
+
 const props = defineProps<{
   disabled: boolean
   reason: string | null
   running: boolean
   maxChars: number
+  mode: Mode
 }>()
-const emit = defineEmits<{ send: [text: string]; stop: [] }>()
+const emit = defineEmits<{ send: [text: string]; stop: []; 'update:mode': [mode: Mode] }>()
 const { t } = useI18n()
 
 const text = ref('')
@@ -69,6 +73,8 @@ onMounted(resize)
         class="min-h-[72px] w-full resize-none bg-transparent text-base leading-6 text-default outline-none placeholder:text-muted disabled:cursor-not-allowed disabled:text-dimmed disabled:placeholder:text-dimmed focus-visible:ring-0"
         @keydown="onKeydown"
       />
+
+      <ShellModeToggle :model-value="mode" @update:model-value="emit('update:mode', $event)" />
 
       <p v-if="disabled && reason" class="text-sm text-muted">{{ reason }}</p>
       <p v-else-if="text.length >= maxChars" class="text-sm text-error">{{ t('stream.composer.tooLong') }}</p>

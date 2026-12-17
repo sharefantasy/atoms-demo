@@ -45,13 +45,17 @@ export interface Platform {
   listProjects(): Promise<ProjectSummary[]>
   createProject(input: { text: string; mode: Mode; ip: string }): Promise<Project>
   getProject(id: string): Promise<Project | null>
-  postMessage(id: string, text: string, ip: string): Promise<{ queued: boolean; position?: number }>
+  postMessage(id: string, text: string, ip: string, mode?: Mode): Promise<{ queued: boolean; position?: number }>
   removeFromQueue(id: string, itemId: string): Promise<void>
   stop(id: string): Promise<void>
   answer(id: string, cardId: string, optionId: string | null): Promise<void>
   decide(id: string, cardId: string, decision: 'approve' | 'decline'): Promise<void>
   continueDraft(id: string, draftId: string, note?: string): Promise<void>
   discardDraft(id: string, draftId: string): Promise<void>
+  /** 删除项目：预置示例不可删；有运行或赛马在跑时拒绝（ADR-0026）。 */
+  deleteProject(id: string): Promise<void>
+  /** 归档 / 取消归档：只改标记，数据不动。 */
+  setProjectArchived(id: string, archived: boolean): Promise<Project>
   selectLane(id: string, laneId: string): Promise<void>
   confirmRace(id: string): Promise<void>
   dismissRace(id: string): Promise<void>
@@ -82,6 +86,7 @@ const reportSchema = z.object({
       error: z.string(),
     }),
   ),
+  aborted: z.boolean().optional(),
 })
 
 function isBusy(p: Project): boolean {
@@ -184,14 +189,14 @@ export function createPlatform(deps: PlatformDeps): Platform {
   /** RunState 的创建统一走这里：其余字段由流水线在运行中更新。 */
   function createRun(
     p: Project,
-    opts: { kind: RunKind; messageCardId: string; fromDraftId?: string; step?: number },
+    opts: { kind: RunKind; messageCardId: string; fromDraftId?: string; step?: number; mode?: Mode },
   ): RunState {
     const step = opts.step ?? 1
     const startedAt = iso()
     return {
       id: shortId(),
       kind: opts.kind,
-      mode: p.mode,
+      mode: opts.mode ?? p.mode,
       source: 'model',
       status: 'running',
       step,
@@ -209,14 +214,14 @@ export function createPlatform(deps: PlatformDeps): Platform {
     }
   }
 
-  function addUserCard(p: Project, text: string, state: UserCard['state']): UserCard {
+  function addUserCard(p: Project, text: string, state: UserCard['state'], mode?: Mode): UserCard {
     const card: UserCard = {
       id: shortId(),
       kind: 'user',
       createdAt: iso(),
       runId: null,
       text,
-      mode: p.mode,
+      mode: mode ?? p.mode,
       state,
     }
     p.cards.push(card)
@@ -358,6 +363,22 @@ export function createPlatform(deps: PlatformDeps): Platform {
       return store.get(id)
     },
 
+    async deleteProject(id) {
+      const project = await requireProject(id)
+      if (project.preset) throw new ApiError(409, 'preset-locked')
+      if (project.run || project.race) throw new ApiError(409, 'busy')
+      await store.delete(id)
+    },
+
+    async setProjectArchived(id, archived) {
+      await requireProject(id)
+      const { project } = await store.update(id, (p) => {
+        p.archived = archived
+        return null
+      })
+      return project
+    },
+
     async createProject(input) {
       await admit(input.text, input.ip)
       const language: Language = /\p{Script=Han}/u.test(input.text) ? 'zh' : 'en'
@@ -376,22 +397,24 @@ export function createPlatform(deps: PlatformDeps): Platform {
       return (await store.get(project.id)) ?? project
     },
 
-    async postMessage(id, text, ip) {
+    async postMessage(id, text, ip, mode) {
       await requireProject(id)
       await admit(text, ip)
       const current = await requireProject(id)
       if (isBusy(current)) {
         if (current.queue.length >= config.limits.queueLength) throw new ApiError(409, 'queue-full')
         const { project } = await store.update(id, (p) => {
-          const card = addUserCard(p, text, 'queued')
+          const card = addUserCard(p, text, 'queued', mode)
           // 队列项与用户卡片共用同一个 id：出队、删除都靠它找到对应用户卡片
-          p.queue.push({ id: card.id, text, createdAt: iso() })
+          p.queue.push({ id: card.id, text, createdAt: iso(), ...(mode ? { mode } : {}) })
         })
         return { queued: true, position: project.queue.length }
       }
       await store.update(id, (p) => {
-        const card = addUserCard(p, text, 'accepted')
-        p.run = createRun(p, { kind: 'edit', messageCardId: card.id })
+        // 本轮的组合落在运行与用户卡片上；项目上的 mode 只是"最近一轮"的展示口径（ADR-0028）
+        if (mode) p.mode = mode
+        const card = addUserCard(p, text, 'accepted', mode)
+        p.run = createRun(p, { kind: 'edit', messageCardId: card.id, mode })
         card.runId = p.run.id
       })
       startRun(id)
@@ -622,7 +645,9 @@ export function createPlatform(deps: PlatformDeps): Platform {
         if (card?.kind !== 'user') return
         proj.queue.shift()
         card.state = 'accepted'
-        proj.run = createRun(proj, { kind: 'edit', messageCardId: card.id })
+        // 排队时的组合在出队时生效
+        if (item.mode) proj.mode = item.mode
+        proj.run = createRun(proj, { kind: 'edit', messageCardId: card.id, mode: item.mode })
         card.runId = proj.run.id
       })
       startRun(id)

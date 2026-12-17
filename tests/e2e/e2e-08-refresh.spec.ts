@@ -13,7 +13,7 @@ test('刷新与重开：运行状态、对话、版本都在', async ({ page, re
   await page.reload()
   await expect(page.getByText(/第 \d\/8 步/).first()).toBeVisible({ timeout: 30_000 })
   // 已出现的卡片还在
-  await expect(page.getByText('负责人 · 规格')).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByText('Alice · 主助手 · 规格')).toBeVisible({ timeout: 15_000 })
 
   // 等跑完（页面在场，行为层验证由隐藏沙箱执行）
   await waitIdle(request, id, 1)
@@ -23,7 +23,7 @@ test('刷新与重开：运行状态、对话、版本都在', async ({ page, re
   await openWorkspace(page, id)
 
   // 项目、对话、版本都在
-  await expect(page.getByText('负责人 · 规格')).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByText('Alice · 主助手 · 规格')).toBeVisible({ timeout: 30_000 })
   await expect(page.getByText('构建层检查')).toBeVisible()
   await expect(page.getByText('行为层验证')).toBeVisible()
   await expect(page.getByText('Version 1').first()).toBeVisible()

@@ -4,7 +4,7 @@ import { getRuntime } from '../../runtime'
 
 const bodySchema = z.object({
   text: z.string().min(1),
-  mode: z.enum(['build', 'plan', 'race']),
+  mode: z.enum(['build', 'plan', 'race', 'plan-race']),
 })
 
 export default api(async (event) => {

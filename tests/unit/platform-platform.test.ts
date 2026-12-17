@@ -233,6 +233,16 @@ describe('createProject', () => {
     const err = await errorCode(platform.createProject({ text: '第二个项目', mode: 'build', ip: 'ip' }))
     expect(err.code).toBe('storage-full')
   })
+
+  it('最近的项目：预置示例垫底，自己的项目在前，组内按更新时间倒序', async () => {
+    const { store } = await makeStore()
+    await store.create({ name: '预置一', mode: 'build', language: 'zh', preset: true })
+    await store.create({ name: '我的旧', mode: 'build', language: 'zh', preset: false })
+    await new Promise((r) => setTimeout(r, 5)) // 时间戳是毫秒精度：隔开，避免并列
+    await store.create({ name: '我的新', mode: 'build', language: 'zh', preset: false })
+    const names = (await store.list()).map((p) => p.name)
+    expect(names).toEqual(['我的新', '我的旧', '预置一'])
+  })
 })
 
 describe('postMessage 与队列', () => {
@@ -757,5 +767,102 @@ describe('事件订阅', () => {
 
     expect(events.length).toBe(1)
     expect(events[0].type).toBe('project')
+  })
+})
+
+describe('删除与归档（ADR-0026）', () => {
+  it('归档往返：archived 写进项目与列表摘要；取消归档恢复', async () => {
+    const { store, config } = await makeStore()
+    const { platform } = await makePlatform(store, config)
+    const p = await platform.createProject({ text: '第一句', mode: 'build', ip: 'ip' })
+
+    const archived = await platform.setProjectArchived(p.id, true)
+    expect(archived.archived).toBe(true)
+    expect((await store.get(p.id))?.archived).toBe(true)
+    expect((await store.list()).find((s) => s.id === p.id)?.archived).toBe(true)
+
+    const restored = await platform.setProjectArchived(p.id, false)
+    expect(restored.archived).toBe(false)
+    expect((await store.list()).find((s) => s.id === p.id)?.archived).toBe(false)
+  })
+
+  it('删除：项目从缓存与列表消失', async () => {
+    const { store, config } = await makeStore()
+    const { platform } = await makePlatform(store, config)
+    const p = await platform.createProject({ text: '第一句', mode: 'build', ip: 'ip' })
+    await store.update(p.id, (proj) => {
+      proj.run = null
+    })
+
+    await platform.deleteProject(p.id)
+
+    expect(await store.get(p.id)).toBeNull()
+    expect((await store.list()).find((s) => s.id === p.id)).toBeUndefined()
+    const err = await errorCode(platform.deleteProject(p.id))
+    expect(err.code).toBe('not-found')
+  })
+
+  it('预置示例不可删（preset-locked）；有运行在跑不可删（busy）', async () => {
+    const { store, config } = await makeStore()
+    const { platform } = await makePlatform(store, config)
+
+    const preset = await store.create({ name: '示例', mode: 'build', language: 'zh', preset: true })
+    const errPreset = await errorCode(platform.deleteProject(preset.id))
+    expect(errPreset.code).toBe('preset-locked')
+
+    const p = await platform.createProject({ text: '第一句', mode: 'build', ip: 'ip' })
+    const errBusy = await errorCode(platform.deleteProject(p.id))
+    expect(errBusy.code).toBe('busy')
+  })
+})
+
+describe('每轮组合（ADR-0028）', () => {
+  it('创建项目带 plan-race：运行与用户卡片都是本轮值', async () => {
+    const { store, config } = await makeStore()
+    const { platform } = await makePlatform(store, config)
+    const p = await platform.createProject({ text: '做一个待办清单', mode: 'plan-race', ip: 'ip' })
+    expect(p.run?.mode).toBe('plan-race')
+    expect(p.cards[0]?.kind === 'user' ? p.cards[0].mode : undefined).toBe('plan-race')
+    expect(p.mode).toBe('plan-race')
+  })
+
+  it('跟进消息带 mode：运行、卡片与项目的展示口径都换成本轮值；不带则沿用', async () => {
+    const { store, config } = await makeStore()
+    const { platform } = await makePlatform(store, config)
+    const p = await platform.createProject({ text: '第一句', mode: 'build', ip: 'ip' })
+    await store.update(p.id, (proj) => {
+      proj.run = null
+    })
+
+    await platform.postMessage(p.id, '改一下', 'ip', 'race')
+    let after = await store.get(p.id)
+    expect(after?.run?.mode).toBe('race')
+    expect(after?.mode).toBe('race')
+    const card = after?.cards.at(-1)
+    expect(card?.kind === 'user' ? card.mode : undefined).toBe('race')
+
+    await store.update(p.id, (proj) => {
+      proj.run = null
+    })
+    await platform.postMessage(p.id, '再改一下', 'ip')
+    after = await store.get(p.id)
+    // 不带 mode 的消息沿用项目当前值（与旧行为一致）
+    expect(after?.run?.mode).toBe('race')
+  })
+
+  it('排队消息带 mode：出队后的运行用排队时的值', async () => {
+    const { store, config } = await makeStore()
+    const { platform } = await makePlatform(store, config)
+    const p = await platform.createProject({ text: '第一句', mode: 'build', ip: 'ip' })
+
+    await platform.postMessage(p.id, '排队的这句用赛马', 'ip', 'race')
+    await store.update(p.id, (proj) => {
+      proj.run = null
+    })
+    await platform.settle(p.id)
+
+    const after = await store.get(p.id)
+    expect(after?.run?.mode).toBe('race')
+    expect(after?.mode).toBe('race')
   })
 })

@@ -16,11 +16,12 @@ test('排队：位置与前 20 字、可删除、自动开始', async ({ page, r
   const queued = await pollProject(request, id, (p) => p.queue.length >= 2, 15_000)
   expect(queued.queue.map((q) => q.text)).toEqual([textA, textB])
 
-  // 排队条：位置与前 20 字
-  await expect(page.getByText('排队中 · 第 1 位')).toBeVisible({ timeout: 30_000 })
-  await expect(page.getByText('排队中 · 第 2 位')).toBeVisible()
-  await expect(page.getByText(textA).first()).toBeVisible()
-  await expect(page.getByText(textB.slice(0, 20)).first()).toBeVisible()
+  // 排队条：位置与前 20 字（锚在队列条上——团队研讨的角色卡也会写"排队中 · 第 N 位"）
+  const strip = page.locator('[data-test=queue-strip]')
+  await expect(strip.getByText('排队中 · 第 1 位')).toBeVisible({ timeout: 30_000 })
+  await expect(strip.getByText('排队中 · 第 2 位')).toBeVisible()
+  await expect(strip.getByText(textA)).toBeVisible()
+  await expect(strip.getByText(textB.slice(0, 20))).toBeVisible()
 
   // 删除第二条（两条各带删除按钮）
   const removeButtons = page.getByRole('button', { name: '删除这条排队消息' })
@@ -29,7 +30,7 @@ test('排队：位置与前 20 字、可删除、自动开始', async ({ page, r
   const afterRemove = await pollProject(request, id, (p) => p.queue.length === 1, 15_000)
   expect(afterRemove.queue[0]?.text).toBe(textA)
   // 队列条里第 2 位消失；对话流里的用户卡片还在，标"已从队列删除"
-  await expect(page.getByText('排队中 · 第 2 位')).toHaveCount(0)
+  await expect(strip.getByText('排队中 · 第 2 位')).toHaveCount(0)
   await expect(page.getByText('已从队列删除').first()).toBeVisible({ timeout: 15_000 })
 
   // 第一条结束后自动开始（当前运行 → 出队 messageA → 再出一版）。

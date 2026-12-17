@@ -1,16 +1,19 @@
 <script setup lang="ts">
 // 赛马视图：同一份规格两路并排；过程与预览并排显示在候选卡片里，底部条负责选择。
 // 不预先选中"更好的一路"；没通过的一路不可选。
+// 计划赛马（stage='plans'）复用同一骨架：右栏是这一路的计划面板，而不是预览。
 import type {
   ActivityCard,
   BuildCheckCard,
   Card,
   LaneState,
   Language,
+  PlanCard,
   RaceState,
   SpecCard,
   VerificationCard,
 } from '#shared/types/platform'
+import PlanPanel from './PlanPanel.vue'
 import PreviewFrame from './preview/PreviewFrame.vue'
 
 const props = defineProps<{
@@ -30,6 +33,7 @@ const confirmOpen = ref(false)
 const confirming = ref(false)
 
 const lanes = computed(() => props.race.lanes)
+const isPlans = computed(() => props.race.stage === 'plans')
 const selectedId = computed(() => props.race.selectedLaneId ?? localSel.value)
 const specCard = computed<SpecCard | null>(() => {
   const byId = props.cards.find(c => c.id === props.race.specCardId)
@@ -43,6 +47,10 @@ const anyBest = computed(() => lanes.value.some(l => l.best))
 function laneTitle(lane: LaneState) {
   return lane.index === 0 ? t('stream.race.lane1') : t('stream.race.lane2')
 }
+function lanePlan(lane: LaneState): PlanCard | null {
+  const c = props.cards.find(c => c.laneId === lane.id && c.kind === 'plan')
+  return c && c.kind === 'plan' ? c : null
+}
 function canSelect(lane: LaneState) {
   return props.race.status === 'choosing' && lane.status === 'passed'
 }
@@ -54,12 +62,13 @@ function onSelect(lane: LaneState) {
 
 type StepState = 'pending' | 'running' | 'done' | 'failed' | 'stopped'
 interface LaneStep {
-  key: 'setup' | 'code' | 'buildCheck' | 'verification' | 'acceptance'
+  key: 'plan' | 'setup' | 'code' | 'buildCheck' | 'verification' | 'acceptance'
   state: StepState
   count: string | null
 }
 
 const STEP_LABELS = {
+  plan: 'stream.race.step.plan',
   setup: 'stream.race.step.setup',
   code: 'stream.race.step.code',
   buildCheck: 'stream.race.step.buildCheck',
@@ -90,6 +99,11 @@ function checkCount(items: { passed: boolean }[]) {
 }
 
 function laneSteps(lane: LaneState): LaneStep[] {
+  // 计划赛马：这一路只有"写计划"一步，状态跟路走（计划卡在调用完成后才出现）
+  if (isPlans.value) {
+    const state: StepState = lane.status === 'passed' ? 'done' : lane.status === 'failed' ? 'failed' : lane.status === 'stopped' ? 'stopped' : 'running'
+    return [{ key: 'plan', state, count: null }]
+  }
   const laneCards = props.cards.filter(c => c.laneId === lane.id)
   const acts = laneCards.filter((c): c is ActivityCard => c.kind === 'activity')
   const bc = laneCards.find((c): c is BuildCheckCard => c.kind === 'buildCheck')
@@ -124,7 +138,7 @@ function laneSteps(lane: LaneState): LaneStep[] {
 
 const runStatus = computed(() => {
   if (props.race.status === 'racing') {
-    return { icon: 'i-lucide-loader-circle', spin: true, cls: 'text-info', label: t('stream.race.racing') }
+    return { icon: 'i-lucide-loader-circle', spin: true, cls: 'text-info', label: t(isPlans.value ? 'stream.race.plansRacing' : 'stream.race.racing') }
   }
   if (props.race.status === 'choosing') {
     return { icon: 'i-lucide-circle', spin: false, cls: 'text-warning', label: t('stream.race.choosing') }
@@ -133,8 +147,9 @@ const runStatus = computed(() => {
 })
 
 const bottomText = computed(() => {
-  if (props.race.status === 'racing') return t('stream.race.waiting')
+  if (props.race.status === 'racing') return t(isPlans.value ? 'stream.race.plansWaiting' : 'stream.race.waiting')
   if (props.race.status === 'nonePassed') return t('stream.race.nonePassedHint')
+  if (isPlans.value) return t('stream.race.pickPlan')
   const base = t('stream.race.pickDone')
   return bothPassed.value && !anyBest.value ? `${base} · ${t('stream.race.equal')}` : base
 })
@@ -240,6 +255,7 @@ async function dismissRace() {
             <UBadge class="rounded-2xl" v-if="lane.best" variant="outline" color="primary" size="md">{{ t('stream.race.best') }}</UBadge>
             <UBadge class="rounded-2xl" v-if="lane.status === 'failed'" variant="outline" color="error" size="md">{{ t('stream.race.failedCount', { n: lane.failedCount }) }}</UBadge>
             <UButton
+              v-if="!isPlans"
               class="ml-auto"
               variant="ghost"
               color="neutral"
@@ -251,9 +267,15 @@ async function dismissRace() {
             />
           </div>
 
-          <!-- 身体：左过程 · 右预览 -->
-          <div class="grid min-h-0 flex-1 grid-cols-1 max-lg:grid-rows-[auto_200px] lg:grid-cols-2">
-            <div class="flex min-h-0 flex-col gap-2 overflow-y-auto p-3 max-lg:border-b lg:border-r border-default">
+          <!-- 身体：左过程 · 右预览；计划赛马只有"写计划"一步，过程横排在顶上，计划面板占满卡片宽度 -->
+          <div
+            class="grid min-h-0 flex-1 grid-cols-1"
+            :class="isPlans ? 'grid-rows-[auto_minmax(0,1fr)]' : 'max-lg:grid-rows-[auto_200px] lg:grid-cols-2'"
+          >
+            <div
+              class="flex min-h-0 gap-2 overflow-y-auto border-default p-3"
+              :class="isPlans ? 'flex-row flex-wrap items-center border-b' : 'flex-col max-lg:border-b lg:border-r'"
+            >
               <div v-for="step in laneSteps(lane)" :key="step.key" class="flex items-center gap-2 text-sm">
                 <UIcon
                   :name="STEP_ICONS[step.state]"
@@ -265,8 +287,16 @@ async function dismissRace() {
               </div>
             </div>
             <div class="flex min-h-0 items-center justify-center p-3">
+              <PlanPanel
+                v-if="isPlans && lanePlan(lane)"
+                :plan="lanePlan(lane)"
+                :spec="null"
+                :question="null"
+                :language="language"
+                class="h-full w-full"
+              />
               <PreviewFrame
-                v-if="lane.artifactRef"
+                v-else-if="lane.artifactRef"
                 :project-id="projectId"
                 :src="artifact(lane.artifactRef)"
                 :title="laneTitle(lane)"
@@ -302,8 +332,8 @@ async function dismissRace() {
       />
     </div>
 
-    <!-- 确认框：另一路的去向写清楚，取消在前 -->
-    <UModal v-model:open="confirmOpen" :title="t('stream.race.confirmTitle')" :description="t('stream.race.confirmBody')">
+    <!-- 确认框：另一路（或另一份计划）的去向写清楚，取消在前 -->
+    <UModal v-model:open="confirmOpen" :title="t('stream.race.confirmTitle')" :description="t(isPlans ? 'stream.race.confirmBodyPlans' : 'stream.race.confirmBody')">
       <template #footer>
         <div class="flex justify-end gap-2">
           <UButton variant="outline" color="neutral" size="lg" :label="t('stream.common.cancel')" class="max-lg:min-h-11" @click="confirmOpen = false" />

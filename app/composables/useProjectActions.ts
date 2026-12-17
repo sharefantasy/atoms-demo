@@ -5,8 +5,8 @@ import { apiFetch } from './useApiError'
 export function useProjectActions(projectId: string) {
   const base = `/api/projects/${encodeURIComponent(projectId)}`
 
-  function send(text: string): Promise<void> {
-    return apiFetch(`${base}/messages`, { method: 'POST', body: { text } }).then(() => undefined)
+  function send(text: string, mode: Mode): Promise<void> {
+    return apiFetch(`${base}/messages`, { method: 'POST', body: { text, mode } }).then(() => undefined)
   }
 
   function stop(): Promise<void> {

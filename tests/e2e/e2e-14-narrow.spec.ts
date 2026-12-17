@@ -44,4 +44,12 @@ test('窄屏：预览在上、运行状态在过程区顶部、停止在输入�
   const composerBox = await page.getByPlaceholder('追加一句修改，或问一个问题…').boundingBox()
   expect(composerBox).toBeTruthy()
   expect(iframeBox!.y).toBeLessThan(composerBox!.y)
+
+  // 版本按钮在窄屏下只剩图标，但必须有无障碍名称——读屏软件要能念出"版本"，键盘也能打开
+  const versions = page.getByRole('button', { name: '版本' })
+  await expect(versions).toBeEnabled()
+  await versions.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByText('Version 1').first()).toBeVisible()
+  await page.keyboard.press('Escape')
 })

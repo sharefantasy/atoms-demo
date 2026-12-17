@@ -25,7 +25,9 @@ async function submit(optionId: string | null) {
 <template>
   <div class="card-enter rounded-lg border border-default bg-elevated p-3">
     <div class="mb-2 flex items-center gap-2">
-      <span class="text-xs text-muted">{{ t('stream.role.question') }}</span>
+      <!-- 平台合成的"怎么实施"问题卡（ADR-0028）：来源是平台，不带角色头像；其余问题卡由主助手署名 -->
+      <span v-if="card.purpose === 'impl-choice'" class="text-xs text-muted">{{ t('stream.role.platform') }}</span>
+      <StreamAgentSignature v-else role="main" part="question" />
       <UBadge class="rounded-2xl" v-if="card.source === 'demo'" variant="outline" color="warning" size="md">{{ t('stream.badge.demo') }}</UBadge>
       <span class="ml-auto inline-flex items-center gap-1 text-xs font-medium" :class="card.status === 'waiting' ? 'text-warning' : 'text-muted'">
         {{ card.status === 'waiting' ? t('stream.question.waiting') : card.status === 'answered' ? t('stream.question.answered') : t('stream.question.skipped') }}

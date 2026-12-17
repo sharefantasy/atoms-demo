@@ -3,7 +3,7 @@
 
 import { z } from 'zod'
 import { PERSPECTIVE_ROLES, type PerspectiveRole } from '../../shared/team'
-import type { Disposition, Perspective } from '../../shared/types/platform'
+import type { Disposition, Perspective, VerificationPlan } from '../../shared/types/platform'
 import type { Config } from '../config'
 import type { BriefInput, BriefOut, Brain, BrainIo, CodeOut, EditInput, EditOut, PerspectiveInput, PerspectiveOut, PlanInput, PlanOut, RepairInput, RepairOut, SpecInput, SpecOut } from './brain'
 import { ContentError, takeBudget } from './brain'
@@ -37,7 +37,8 @@ const criterionCheckSchema = z.object({
   after: z.array(verifyStepSchema).optional(),
 })
 
-const verificationSchema = z.object({ checks: z.array(criterionCheckSchema) })
+/** 验证项的形状。导出给验证项修订的核对用（ADR-0029）：修订后的验证项要过同一道形状检查。 */
+export const verificationSchema = z.object({ checks: z.array(criterionCheckSchema) })
 
 const specDataSchema = z.object({
   title: z.string().min(1),
@@ -172,6 +173,13 @@ const patchOutSchema = z.object({
   patch: z.array(z.object({ find: z.string(), replace: z.string() })).min(1),
 })
 
+// 恢复调用的输出（ADR-0029）：补丁之外多一个判断与可选的验证项修订。修订是外部输入，形状在这里不拦——
+// 拦了会把一次合格的补丁一起丢掉；它由流水线核对（只许改步骤），不合规就不采用。
+const repairOutSchema = patchOutSchema.extend({
+  diagnosis: z.unknown().optional(),
+  verification: z.unknown().optional(),
+})
+
 function extractJson(content: string): unknown {
   let s = content.trim()
   const fenced = s.match(/```(?:json)?\s*([\s\S]*?)```/)
@@ -249,7 +257,9 @@ export function createModelBrain(gateway: ModelGateway, _config: Config): Brain 
 
     async spec(input: SpecInput): Promise<SpecOut> {
       const messages = specMessages(input.text, input.mode, input.language, input.perspectives ? { brief: input.brief ?? '', perspectives: input.perspectives } : undefined)
-      const out = await callJson(input.mode === 'plan' ? specWithQuestionSchema : specOutSchema, messages, input, input.mode === 'plan' ? '规格与问题' : '规格')
+      // 先计划的两种组合都按"规格与问题"解析（ADR-0028）
+      const withQuestion = input.mode === 'plan' || input.mode === 'plan-race'
+      const out = await callJson(withQuestion ? specWithQuestionSchema : specOutSchema, messages, input, withQuestion ? '规格与问题' : '规格')
       // 原样解析出来的汇总不能直接交出去：处置里的 into 是"可缺省"，交出去的必须是 null
       const { assembly: raw, ...rest } = out
       const assembly = normalizeAssembly(raw, input.perspectives ?? [])
@@ -301,8 +311,15 @@ export function createModelBrain(gateway: ModelGateway, _config: Config): Brain 
         takeBudget(input.budget)
         const raw = await callRaw(repairMessages({ ...input, language: input.language }), input)
         try {
-          const parsed = patchOutSchema.safeParse(extractJson(raw))
-          if (parsed.success) return { patch: parsed.data.patch }
+          const parsed = repairOutSchema.safeParse(extractJson(raw))
+          if (parsed.success) {
+            const out: Extract<RepairOut, { patch: unknown }> = { patch: parsed.data.patch }
+            if (typeof parsed.data.diagnosis === 'string' && parsed.data.diagnosis.trim() !== '') {
+              out.diagnosis = parsed.data.diagnosis.trim().slice(0, 300)
+            }
+            if (parsed.data.verification !== undefined) out.verification = parsed.data.verification as VerificationPlan
+            return out
+          }
         } catch {
           // 落到下面的整份 HTML 兜底
         }
