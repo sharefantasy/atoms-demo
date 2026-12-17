@@ -110,6 +110,8 @@ classDiagram
 | `POST /api/projects/:id/race/select` `{ laneId }` | 赛马：选一路 | `conflict`、`not-found` |
 | `POST /api/projects/:id/race/confirm` | 赛马：确认选择 | `conflict` |
 | `POST /api/projects/:id/race/dismiss` | 赛马：两路都没通过时回到工作区 | `conflict` |
+| `POST /api/projects/:id/restore` `{ versionId }` | 版本恢复：把该版生成物复制为新的当前版本（平台操作，不经流水线） | `not-found`、`conflict`、`restore-busy` |
+| `GET /api/projects/:id/export?versionId=` | 导出：自包含单文件（原始生成物 + 数据快照 + localStorage 桥），附件下载 | `not-found`、`bad-request` |
 | `POST /api/projects/:id/verification` `{ runId, … }` | 浏览器交回行为层验证的结果 | `conflict`、`bad-request` |
 | `POST /api/projects/:id/drafts/:draftId/continue` `{ note? }` | 从草稿继续：一次新的运行 | `conflict`、`queue-full` |
 | `POST /api/projects/:id/drafts/:draftId/discard` | 丢弃草稿 | `not-found` |
