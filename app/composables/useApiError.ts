@@ -53,6 +53,8 @@ export function apiErrorText(err: unknown, t: (key: string, params?: Record<stri
         return t('shell.error.notFound')
       case 'bad-request':
         return t('shell.error.badRequest')
+      case 'restore-busy':
+        return t('shell.error.restoreBusy')
       case 'conflict':
         return t('shell.error.conflict')
       case 'network':

@@ -7,7 +7,7 @@ import { useI18n } from '~/composables/useI18n'
 import { useModelStatus } from '~/composables/useModelStatus'
 import { useProject } from '~/composables/useProject'
 import { useProjectActions } from '~/composables/useProjectActions'
-import { apiErrorText } from '~/composables/useApiError'
+import { apiErrorText, apiFetch } from '~/composables/useApiError'
 import { useArtifactUrl } from '~/composables/useArtifactUrl'
 
 const route = useRoute()
@@ -195,6 +195,58 @@ async function onStop(): Promise<void> {
   }
 }
 
+// 版本恢复与导出（version-restore / export PRD）：确认后走平台操作，不经智能体流水线
+const restoreBusy = computed(() => isRunning.value || queue.value.length > 0)
+const restoreTarget = ref<Version | null>(null)
+const restoreOpen = ref(false)
+const restoring = ref(false)
+
+function askRestore(version: Version): void {
+  restoreTarget.value = version
+  restoreOpen.value = true
+}
+
+async function confirmRestore(): Promise<void> {
+  const version = restoreTarget.value
+  if (!version || restoring.value) return
+  restoring.value = true
+  try {
+    await apiFetch(`/api/projects/${encodeURIComponent(projectId)}/restore`, {
+      method: 'POST',
+      body: { versionId: version.id },
+    })
+    restoreOpen.value = false
+    previewMode.value = 'current'
+    historyVersion.value = null
+  } catch (err) {
+    restoreOpen.value = false
+    sendError.value = apiErrorText(err, t)
+  } finally {
+    restoring.value = false
+  }
+}
+
+const exportTarget = ref<Version | null>(null)
+const exportOpen = ref(false)
+
+function askExport(version: Version): void {
+  exportTarget.value = version
+  exportOpen.value = true
+}
+
+function confirmExport(): void {
+  const version = exportTarget.value
+  exportOpen.value = false
+  if (!version) return
+  const url = `/api/projects/${encodeURIComponent(projectId)}/export?versionId=${encodeURIComponent(version.id)}`
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = ''
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+}
+
 // 运行中叠加的等待说明：重试 / 等模型 / 排队（§4.7、limits §3）
 const waitLine = computed<string | null>(() => {
   const state = run.value
@@ -270,7 +322,10 @@ const modeLabel = computed(() => {
         <ShellVersionPopover
           :versions="project?.versions ?? []"
           :current-version-id="project?.currentVersionId ?? null"
+          :busy="restoreBusy"
           @select="showVersion"
+          @restore="askRestore"
+          @export="askExport"
         />
         <ShellLangToggle />
       </template>
@@ -391,6 +446,30 @@ const modeLabel = computed(() => {
         </template>
       </main>
     </div>
+
+    <!-- 版本恢复：确认后由平台复制为新的当前版本，历史只增不改（version-restore PRD §2.2） -->
+    <UModal
+      v-model:open="restoreOpen"
+      :title="t('shell.restoreTitle')"
+      :description="restoreTarget ? t('shell.restoreBody', { n: restoreTarget.number }) : ''"
+    >
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <UButton variant="outline" color="neutral" size="lg" :label="t('overlay.cancel')" :disabled="restoring" class="max-lg:min-h-11" @click="restoreOpen = false" />
+          <UButton color="primary" size="lg" :label="t('shell.restore')" :loading="restoring" :disabled="restoring" class="max-lg:min-h-11" @click="confirmRestore" />
+        </div>
+      </template>
+    </UModal>
+
+    <!-- 导出：确认后下载自包含单文件（export PRD §2.2） -->
+    <UModal v-model:open="exportOpen" :title="t('shell.exportTitle')" :description="t('shell.exportBody')">
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <UButton variant="outline" color="neutral" size="lg" :label="t('overlay.cancel')" class="max-lg:min-h-11" @click="exportOpen = false" />
+          <UButton color="primary" size="lg" :label="t('shell.export')" class="max-lg:min-h-11" @click="confirmExport" />
+        </div>
+      </template>
+    </UModal>
 
     <!-- 行为层验证由这个隐藏沙箱执行；页面在场才有人验证（架构 §7.3） -->
     <PreviewVerifierFrame v-if="project" :project="project" />

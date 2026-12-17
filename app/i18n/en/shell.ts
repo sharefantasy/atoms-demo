@@ -61,6 +61,15 @@ export default {
   'shell.viewingVersion': 'Viewing Version {n}',
   'shell.backToLatest': 'Back to latest',
   'shell.current': 'Current',
+  'shell.restoredFrom': 'Restored from version {n}',
+  'shell.restore': 'Restore to this version',
+  'shell.restoreTitle': 'Restore this version?',
+  'shell.restoreBody': 'Version {n} will be copied as the new current version. History is kept.',
+  'shell.restoreBusy': 'A run is in progress. Restore after it finishes.',
+  'shell.export': 'Export',
+  'shell.exportTitle': 'Export this version?',
+  'shell.exportBody': 'This version and the current data will be packed into one HTML file that works offline. The data is a snapshot of right now.',
+  'shell.error.restoreBusy': 'A run is in progress. Restore after it finishes.',
 
   // Overlays
   'overlay.cancel': 'Cancel',

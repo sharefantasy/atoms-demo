@@ -45,7 +45,7 @@ if (want('model')) {
 const projects: PWProject[] = [
   {
     name: 'demo',
-    testMatch: /e2e-(?:0[1-9]|1[0-2]|14)-.+\.spec\.ts/,
+    testMatch: /e2e-(?:0[1-9]|1[0-2]|14|1[6-9])-.+\.spec\.ts/,
     use: { baseURL: baseURLs.demo },
   },
   {

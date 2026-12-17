@@ -23,6 +23,7 @@ import { injectRuntime } from '../preview/runtime'
 import { ApiError } from './errors'
 import { createLimiter } from './limiter'
 import { shortId, type Store } from './store'
+import { assembleExportHtml, sanitizeFilename } from './export-html'
 
 // 平台层：校验与上限、运行与队列的调度、启动恢复、事件订阅（ADR-0005、ADR-0011、ADR-0013）。
 // 取舍：与 Atoms 的多服务编排不同，调度全部在一个进程里；运行的内容交给智能体层，这里只管顺序与闸门。
@@ -60,6 +61,10 @@ export interface Platform {
   setAppData(id: string, key: string, value: string): Promise<void>
   deleteAppData(id: string, target: { key: string } | { prefix: string }): Promise<void>
   readArtifactHtml(id: string, ref: string, mode: 'preview' | 'verify'): Promise<{ html: string } | null>
+  /** 版本恢复：把历史版本复制为新的当前版本，历史只增不改；运行 / 排队 / 等待答复时拒绝。 */
+  restoreVersion(id: string, versionId: string): Promise<Project>
+  /** 导出某一版：原始生成物 + 数据快照组装为自包含单文件；只读，不改版本与指针。 */
+  exportVersion(id: string, versionId: string): Promise<{ filename: string; html: string }>
   subscribe(id: string, listener: (event: ProjectEvent) => void): () => void
   /** 流水线在一次运行结束时的回调：队列里还有消息就取第一条接着跑（BR-5）。 */
   settle(id: string): Promise<void>
@@ -459,6 +464,87 @@ export function createPlatform(deps: PlatformDeps): Platform {
         if (draftCard?.kind === 'draft') draftCard.status = 'discarded'
       })
       if (draft.artifactRef) await store.deleteArtifact(draft.artifactRef)
+    },
+
+    async restoreVersion(id, versionId) {
+      const p = await store.get(id)
+      if (!p) throw new ApiError(404, 'not-found')
+      if (isBusy(p) || p.queue.length > 0) throw new ApiError(409, 'restore-busy')
+      const src = p.versions.find((v) => v.id === versionId)
+      if (!src) throw new ApiError(404, 'not-found')
+      if (p.currentVersionId === src.id) throw new ApiError(409, 'conflict')
+      const newId = shortId()
+      const raw = await store.readArtifact(src.artifactRef)
+      await store.copyArtifact(src.artifactRef, `v:${newId}`)
+      const number = p.versions.reduce((m, v) => Math.max(m, v.number), 0) + 1
+      const iso = new Date().toISOString()
+      const zh = p.language === 'zh'
+      const { project: updated } = await store.update(id, (proj) => {
+        proj.versions.push({
+          id: newId,
+          number,
+          title: src.title,
+          createdAt: iso,
+          source: src.source,
+          artifactRef: `v:${newId}`,
+          sizeBytes: raw ? Buffer.byteLength(raw, 'utf8') : src.sizeBytes,
+          restoredFrom: src.number,
+        })
+        proj.currentVersionId = newId
+        proj.cards.push({
+          id: shortId(),
+          createdAt: iso,
+          runId: null,
+          kind: 'notice',
+          source: src.source,
+          status: 'done',
+          text: zh
+            ? `已把 Version ${src.number} 的内容恢复为 Version ${number}。历史版本都保留。`
+            : `Version ${src.number} restored as Version ${number}. History is kept.`,
+          tone: 'info',
+        })
+        proj.cards.push({
+          id: shortId(),
+          createdAt: iso,
+          runId: null,
+          kind: 'version',
+          source: src.source,
+          status: 'done',
+          versionId: newId,
+          versionNumber: number,
+          title: src.title,
+        })
+      })
+      return updated
+    },
+
+    async exportVersion(id, versionId) {
+      const p = await store.get(id)
+      if (!p) throw new ApiError(404, 'not-found')
+      const v = p.versions.find((x) => x.id === versionId)
+      if (!v) throw new ApiError(404, 'not-found')
+      const raw = await store.readArtifact(v.artifactRef)
+      if (raw == null) throw new ApiError(404, 'not-found')
+      const data = await store.listAppData(id, '')
+      const zh = p.language === 'zh'
+      await store.update(id, (proj) => {
+        proj.cards.push({
+          id: shortId(),
+          createdAt: new Date().toISOString(),
+          runId: null,
+          kind: 'notice',
+          source: v.source,
+          status: 'done',
+          text: zh
+            ? `已导出 Version ${v.number}（含当前数据快照）。`
+            : `Version ${v.number} exported (with a snapshot of the current data).`,
+          tone: 'info',
+        })
+      })
+      return {
+        filename: `${sanitizeFilename(p.name)}-version-${v.number}.html`,
+        html: assembleExportHtml(raw, data),
+      }
     },
 
     async selectLane(id, laneId) {

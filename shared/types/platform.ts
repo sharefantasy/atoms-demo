@@ -237,6 +237,8 @@ export interface Version {
   /** 生成物的取法：`v:<versionId>`。 */
   artifactRef: string
   sizeBytes: number
+  /** 恢复产生的版本：被恢复版本的业务号（version-restore PRD §2.1）。旧数据没有这个字段。 */
+  restoredFrom?: number
 }
 
 export interface Draft {

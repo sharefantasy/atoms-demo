@@ -60,6 +60,15 @@ export default {
   'shell.viewingVersion': '正在查看 Version {n}',
   'shell.backToLatest': '回到最新',
   'shell.current': '当前',
+  'shell.restoredFrom': '恢复自 Version {n}',
+  'shell.restore': '恢复到此版',
+  'shell.restoreTitle': '恢复到这个版本？',
+  'shell.restoreBody': '会把 Version {n} 的内容复制为新的当前版本，历史版本都保留。',
+  'shell.restoreBusy': '生成进行中，结束后可恢复。',
+  'shell.export': '导出',
+  'shell.exportTitle': '导出这一版？',
+  'shell.exportBody': '会把这一版的应用和当前数据打包成一个 HTML 文件，下载后离线可用；数据是此刻的快照。',
+  'shell.error.restoreBusy': '生成进行中，结束后可恢复。',
 
   // 覆盖层
   'overlay.cancel': '取消',
