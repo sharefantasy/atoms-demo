@@ -1,0 +1,48 @@
+# 采用「默认全部忽略、按白名单放行」的策略。
+# 原因：本目录同时存放仅限个人使用的本地资料与流程状态，
+# 白名单能保证它们永远不会被 git add 进来。新增要入库的顶层条目时，在下方显式放行。
+
+/*
+
+# ---- 白名单：进入仓库的内容 ----
+!/.gitignore
+!/AGENTS.md
+!/adr/
+!/docs/
+!/.env.example
+!/README.md
+!/scripts/
+!/package.json
+!/package-lock.json
+!/nuxt.config.ts
+!/tsconfig.json
+!/vitest.config.ts
+!/playwright.config.ts
+!/Dockerfile
+!/.dockerignore
+!/compose.yaml
+!/compose.traefik.yaml
+!/app/
+!/server/
+!/shared/
+!/tests/
+!/public/
+
+# ---- 被忽略但存在的本地内容（说明用，无需再写规则）----
+# 本地笔记、原始资料、本机导航页、流程状态目录、编辑器索引——都不入库
+
+# ---- 构建产物、依赖与本机数据（预先写好，防误加）----
+node_modules/
+dist/
+.output/
+.nuxt/
+coverage/
+test-results/
+playwright-report/
+*.log
+.DS_Store
+.env
+.env.*
+!.env.example
+/data/
+/.deploy.env
