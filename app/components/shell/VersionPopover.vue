@@ -27,7 +27,7 @@ const ordered = computed(() => [...props.versions].sort((a, b) => b.number - a.n
 
 <template>
   <UPopover :content="{ side: 'bottom', align: 'end' }">
-    <UButton variant="outline" color="neutral" size="md" icon="i-lucide-layers" :disabled="versions.length === 0">
+    <UButton variant="outline" color="neutral" size="md" icon="i-lucide-layers" :aria-label="t('shell.versions')" :disabled="versions.length === 0">
       <span class="max-lg:hidden">{{ t('shell.versions') }}</span>
     </UButton>
 
