@@ -376,8 +376,8 @@ S1 首页
 │ │ 接下来的生成使用内置的示例，内容带“演示”标记。                         │   │
 │ └────────────────────────────────────────────────────────────────────────┘   │
 │                                                                              │
-│                             把想法做成能跑的应用                             │
-│                说一句话，智能体把它做出来，当场预览、继续修改                │
+│                            一句话交办，全程有交代                            │
+│                   你出想法，智能体来办，当场预览、继续修改                   │
 │                                                                              │
 │     ┌────────────────────────────────────────────────────────────────┐       │
 │     │ 描述你想要的应用…                                              │       │
@@ -810,8 +810,8 @@ Esc 与点击遮罩都等于取消；打开时焦点落在"取消"上。
 
 | 位置 | 中文 | English |
 |---|---|---|
-| 首页标题 | 把想法做成能跑的应用 | Bring your idea to life |
-| 首页副标题 | 说一句话，智能体把它做出来，当场预览、继续修改。 | Describe it in one sentence. The agent builds it. Preview it right here and keep refining. |
+| 首页标题 | 一句话交办，全程有交代 | Hand it off in one sentence. Every step accounted for. |
+| 首页副标题 | 你出想法，智能体来办，当场预览、继续修改。 | You describe the job. The agent handles it. Preview it right here and keep refining. |
 | 首页输入框 | 描述你想要的应用… | Describe the app you want… |
 | 发送 | 发送 | Send |
 | 模式说明 | Build：直接生成 | Build: build right away |
@@ -865,6 +865,7 @@ Esc 与点击遮罩都等于取消；打开时焦点落在"取消"上。
 | 输入框（等待批准） | 先批准或拒绝这份计划 | Approve or decline the plan first |
 | 输入框（队列已满） | 队列已满。先删除一条排队消息。 | Queue is full. Remove a queued message first. |
 | 输入框（到上限） | 已经到字数上限。 | Character limit reached. |
+| 输入卡片下方的机制句 | 每一版都对照先写好的完成标准验收；验证不过的进草稿，不进版本列表。 | Every version is accepted against criteria written before the code; whatever fails verification lands in drafts, never in the version list. |
 | 停止 | 停止 | Stop |
 | 队列条 | 排队中 · 第 N 位 | Queued · position N |
 | 回到底部 | 回到底部 | Scroll to latest |
