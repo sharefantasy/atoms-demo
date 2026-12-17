@@ -1,0 +1,58 @@
+/* 底座样式：Tailwind + Nuxt UI 的主题入口；动效三档与统一曲线；强描边色是全项目唯一允许直接写色值的地方（ADR-0016、0017）。 */
+@import "tailwindcss";
+@import "@nuxt/ui";
+
+:root {
+  --ui-radius: 0.25rem;
+  --motion-fast: 150ms;
+  --motion-base: 160ms;
+  --motion-slow: 200ms;
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* 减少动效：三档归零；组件库的关键帧在它的样式里已做降级，这里去掉自建动效 */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0ms;
+    --motion-base: 0ms;
+    --motion-slow: 0ms;
+  }
+}
+
+/* 强描边色：zinc-500，对页面底 3.7 : 1，给次按钮、输入框、分段控件用（§2.3 的裁决） */
+@theme {
+  --color-edge: #71717B;
+}
+
+/* 状态变化用的两组关键帧：新卡片淡入上移、内容交叉淡入；时长一律引用变量（§2.5） */
+@keyframes card-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes fade-cross {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-card-enter,
+  .animate-fade-cross {
+    animation: none;
+  }
+
+  /* 全站唯一的持续动效（转圈）在减少动效时停住：状态照旧由文字表达（§2.5） */
+  .animate-spin {
+    animation: none;
+  }
+}
