@@ -1,12 +1,20 @@
 <script setup lang="ts">
 // 行为层验证卡片：四项验证 + 每条完成标准的对照结果。
+// 与活动卡片同一条规则：还在"进行中"却不属于当前运行的验证，是停止或重启之后留下的，按已停止显示——
+// 没跑到的项写"已停止"，不写成"不通过"。
 import type { CheckItem, VerificationCard } from '#shared/types/platform'
 
-const props = defineProps<{ card: VerificationCard }>()
+const props = defineProps<{ card: VerificationCard; currentRunId: string | null }>()
 const { t } = useI18n()
 
+const stale = computed(() => props.card.status === 'running' && !props.card.laneId && props.card.runId !== props.currentRunId)
+
+const passedStyle = () => ({ icon: 'i-lucide-check', cls: 'text-success', label: t('stream.status.passed'), spin: false })
+const stoppedStyle = () => ({ icon: 'i-lucide-square', cls: 'text-warning', label: t('stream.status.stopped'), spin: false })
+
 const overall = computed(() =>
-  props.card.status === 'running'
+  stale.value ? stoppedStyle()
+    : props.card.status === 'running'
     ? { icon: 'i-lucide-loader-circle', cls: 'text-info', label: t('stream.status.running') }
     : props.card.status === 'done'
       ? { icon: 'i-lucide-check', cls: 'text-success', label: t('stream.status.passed') }
@@ -14,28 +22,27 @@ const overall = computed(() =>
 )
 
 function row(item: CheckItem) {
-  if (props.card.status === 'running' && !item.passed) {
+  if (item.passed) return passedStyle()
+  if (stale.value) return stoppedStyle()
+  if (props.card.status === 'running') {
     return { icon: 'i-lucide-loader-circle', cls: 'text-info', label: t('stream.status.running'), spin: true }
   }
-  return item.passed
-    ? { icon: 'i-lucide-check', cls: 'text-success', label: t('stream.status.passed'), spin: false }
-    : { icon: 'i-lucide-x', cls: 'text-error', label: t('stream.status.notPassed'), spin: false }
+  return { icon: 'i-lucide-x', cls: 'text-error', label: t('stream.status.notPassed'), spin: false }
 }
 
 function criterionRow(passed: boolean) {
-  return passed
-    ? { icon: 'i-lucide-check', cls: 'text-success', label: t('stream.status.passed') }
-    : { icon: 'i-lucide-x', cls: 'text-error', label: t('stream.verify.failed') }
+  if (passed) return passedStyle()
+  return stale.value ? stoppedStyle() : { icon: 'i-lucide-x', cls: 'text-error', label: t('stream.verify.failed') }
 }
 </script>
 
 <template>
-  <div class="card-enter rounded-lg border border-default bg-elevated p-3">
+  <div data-test="verification-card" class="card-enter rounded-lg border border-default bg-elevated p-3">
     <div class="mb-2 flex items-center gap-2">
       <span class="text-xs text-muted">{{ t('stream.role.platform') }}</span>
       <UBadge class="rounded-2xl" v-if="card.source === 'demo'" variant="outline" color="warning" size="md">{{ t('stream.badge.demo') }}</UBadge>
       <span class="ml-auto inline-flex items-center gap-1 text-xs font-medium" :class="overall.cls">
-        <UIcon :key="card.status" :name="overall.icon" class="xfade size-3.5 shrink-0" :class="card.status === 'running' ? 'animate-spin motion-reduce:animate-none' : ''" />{{ overall.label }}
+        <UIcon :key="overall.label" :name="overall.icon" class="xfade size-3.5 shrink-0" :class="overall.icon === 'i-lucide-loader-circle' ? 'animate-spin motion-reduce:animate-none' : ''" />{{ overall.label }}
       </span>
     </div>
     <p class="text-sm font-semibold">{{ t('stream.verify.title') }}</p>

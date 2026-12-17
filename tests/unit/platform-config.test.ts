@@ -62,3 +62,20 @@ describe('模型参数', () => {
     expect(loadConfig({ MODEL_JSON_MODE: 'off' }).model.jsonMode).toBe(false)
   })
 })
+
+// 调用上限与自动继续的轮数（ADR-0021、ADR-0029）
+describe('调用上限与自动继续', () => {
+  it('默认：追加修改 10 次（上限是护栏，正常只用两次），自动继续最多两轮', () => {
+    const { limits } = loadConfig({})
+    expect(limits.callsEdit).toBe(10)
+    expect(limits.autoRecoverRounds).toBe(2)
+  })
+
+  it('自动继续可以关掉（0）；不是 0 到 10 的整数直接报错', () => {
+    expect(loadConfig({ AUTO_RECOVER_ROUNDS: '0' }).limits.autoRecoverRounds).toBe(0)
+    expect(loadConfig({ AUTO_RECOVER_ROUNDS: '1' }).limits.autoRecoverRounds).toBe(1)
+    for (const bad of ['-1', '2.5', '11', 'x']) {
+      expect(() => loadConfig({ AUTO_RECOVER_ROUNDS: bad })).toThrow(/AUTO_RECOVER_ROUNDS/)
+    }
+  })
+})

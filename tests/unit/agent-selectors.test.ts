@@ -125,6 +125,26 @@ describe('提示词带上了定位名契约', () => {
     expect(patchMessages({ summary: 's', changes: [], criteria: [], verification: null }, '<p>x</p>', 'zh')[0]!.content).toContain('data-test 不随状态变化')
   })
 
+  it('写补丁拿到现有定位名；写补丁与续做修复的提示词都写明不得删除或改名已有的 data-test（ADR-0029）', () => {
+    const html = '<input data-test="todo-input"><button data-test="add-button">添加</button>'
+    const context = { summary: 's', changes: [], criteria: [], verification: null }
+    const user = patchMessages(context, html, 'zh')[1]!.content
+    expect(user).toContain('现有文件里已有的 data-test（不得删除或改名）：todo-input、add-button')
+    // 现有文件里没有定位名时不提这一句
+    expect(patchMessages(context, '<p>x</p>', 'zh')[1]!.content).not.toContain('不得删除或改名）：')
+    const repairSystem = repairMessages({ text: '做待办', spec: null, plan: null, verification: null, currentHtml: '<p>x</p>', failedItems: [], language: 'zh' })[0]!.content
+    for (const system of [patchMessages(context, html, 'zh')[0]!.content, repairSystem]) {
+      expect(system).toContain('不得删除或改名')
+    }
+  })
+
+  it('断言"不出现"的规则：规格与修改判定用同一段定位名规则（实测：日历的验证项断言每个日期格都有的定位名数量为 0，永远过不了）', () => {
+    for (const system of [specMessages('做日历', 'build', 'zh')[0]!.content, editDecideMessages('加月视图', null, [], 'zh')[0]!.content]) {
+      expect(system).toContain('断言"不出现"（count 为 0）时，选择器要用只属于那个视图或状态的定位名')
+      expect(system).toContain('那样的断言永远过不了')
+    }
+  })
+
   it('从草稿继续的修复：带上验证项与定位名', () => {
     const withFile = repairMessages({ text: '做待办', spec: null, plan: null, verification: plan, currentHtml: '<p>x</p>', failedItems: ['找不到 todo-item'], language: 'zh' })[1]!.content
     expect(withFile).toContain('todo-input、add-button、todo-list、todo-item')

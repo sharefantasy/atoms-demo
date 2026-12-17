@@ -134,6 +134,7 @@ export function testConfig(overrides: Partial<Config['limits']> = {}, model: Par
     callsEdit: 3,
     callsPlan: 6,
     callsContinue: 4,
+    autoRecoverRounds: 2,
     messageChars: 2000,
     queueLength: 5,
     draftsKept: 10,
