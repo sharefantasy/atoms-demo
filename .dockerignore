@@ -1,0 +1,15 @@
+# 与 .gitignore 同一思路：默认全部不放进构建上下文，只放行构建要用的文件。
+# 这样密钥文件、本地资料、依赖与本机产物都进不了上下文，也就进不了镜像层。
+
+/*
+
+!package.json
+!package-lock.json
+!nuxt.config.ts
+!tsconfig.json
+!/app/
+!/server/
+!/shared/
+!/public/
+
+.DS_Store

@@ -1,0 +1,24 @@
+# 职责：把仓库打成部署物——第一阶段装依赖并构建，第二阶段只带构建产物与 Node 运行时，以非 root 用户运行。
+# 决策：ADR-0024（部署物是一个镜像；数据目录与密钥都在容器之外）；形态沿用 ADR-0005 的单个服务进程。
+# 取舍：Atoms 是托管平台、多区域部署；这里不做镜像仓库与编排，一条管道把镜像送到一台服务器。
+ARG NODE_IMAGE=node:26-slim
+
+FROM ${NODE_IMAGE} AS build
+WORKDIR /build
+COPY . .
+RUN npm ci --no-audit --no-fund && npm run build
+
+FROM ${NODE_IMAGE} AS runtime
+ENV NODE_ENV=production \
+    ATOMS_DATA_DIR=/data \
+    ATOMS_ENV_FILE= \
+    PORT=3000
+WORKDIR /app
+COPY --from=build --chown=node:node /build/.output ./.output
+RUN mkdir -p /data && chown node:node /data
+USER node
+VOLUME ["/data"]
+EXPOSE 3000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:3000/api/examples').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+CMD ["node", ".output/server/index.mjs"]

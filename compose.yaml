@@ -1,0 +1,28 @@
+# 部署编排：一个服务进程、一个数据目录（ADR-0024）。
+# 本文件旁边的 .env 是唯一要编辑的文件：既是 compose 的变量（镜像标签等），也是进程的环境变量
+#（模型 Key 与各类上限；没有 Key 时是演示模式）。步骤见 docs/design/deployment.md。
+services:
+  atoms-demo:
+    image: ${ATOMS_IMAGE:-atoms-demo:latest}
+    build: .
+    container_name: atoms-demo
+    init: true
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # 下面三项固定下来，.env 里写了也不生效：数据必须落在挂载的卷里，端口必须与镜像一致
+      ATOMS_DATA_DIR: /data
+      PORT: "3000"
+      ATOMS_ENV_FILE: "" # 容器里不读本机的 .env.local，配置只来自上面引入的 .env
+      TZ: ${TZ:-Asia/Shanghai}
+    ports:
+      - "${ATOMS_BIND:-127.0.0.1}:${ATOMS_PORT:-3000}:3000"
+    volumes:
+      - ${ATOMS_DATA_HOST_DIR:-./data}:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
