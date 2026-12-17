@@ -3,7 +3,7 @@
 export default {
   // 首页
   'home.title': '一句话交办，全程有交代',
-  'home.subtitle': '你出想法，智能体来办，当场预览、继续修改。',
+  'home.subtitle': '你出想法，智能体来办；所见即所得，改到你满意。',
   'home.placeholder': '描述你想要的应用…',
   'home.send': '发送',
   'home.modeBuild': 'Build：直接生成',

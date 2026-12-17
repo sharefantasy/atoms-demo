@@ -377,7 +377,7 @@ S1 首页
 │ └────────────────────────────────────────────────────────────────────────┘   │
 │                                                                              │
 │                            一句话交办，全程有交代                            │
-│                   你出想法，智能体来办，当场预览、继续修改                   │
+│                 你出想法，智能体来办；所见即所得，改到你满意                 │
 │                                                                              │
 │     ┌────────────────────────────────────────────────────────────────┐       │
 │     │ 描述你想要的应用…                                              │       │
@@ -811,7 +811,7 @@ Esc 与点击遮罩都等于取消；打开时焦点落在"取消"上。
 | 位置 | 中文 | English |
 |---|---|---|
 | 首页标题 | 一句话交办，全程有交代 | Hand it off in one sentence. Every step accounted for. |
-| 首页副标题 | 你出想法，智能体来办，当场预览、继续修改。 | You describe the job. The agent handles it. Preview it right here and keep refining. |
+| 首页副标题 | 你出想法，智能体来办；所见即所得，改到你满意。 | You describe the job. The agent handles it. What you see is what you get — refine it until you love it. |
 | 首页输入框 | 描述你想要的应用… | Describe the app you want… |
 | 发送 | 发送 | Send |
 | 模式说明 | Build：直接生成 | Build: build right away |

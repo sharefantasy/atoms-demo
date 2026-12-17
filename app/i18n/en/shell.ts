@@ -4,7 +4,7 @@
 export default {
   // Home
   'home.title': 'Hand it off in one sentence. Every step accounted for.',
-  'home.subtitle': 'You describe the job. The agent handles it. Preview it right here and keep refining.',
+  'home.subtitle': 'You describe the job. The agent handles it. What you see is what you get — refine it until you love it.',
   'home.placeholder': 'Describe the app you want…',
   'home.send': 'Send',
   'home.modeBuild': 'Build: build right away',
