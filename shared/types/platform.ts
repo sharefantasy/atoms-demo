@@ -244,6 +244,8 @@ export interface Version {
   sizeBytes: number
   /** 恢复产生的版本：被恢复版本的业务号（version-restore PRD §2.1）。旧数据没有这个字段。 */
   restoredFrom?: number
+  /** 产物形态（ADR-0031 收敛补记）：react = React 工程（导出 zip），html = 旧单文件产物（只读兼容，导出 HTML）。旧数据没有这个字段，视为 html。 */
+  form?: 'react' | 'html'
 }
 
 export interface Draft {

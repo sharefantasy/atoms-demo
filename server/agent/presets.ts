@@ -8,7 +8,7 @@ import type { Store } from '../platform/store'
 import { runBuildCheck, allPassed } from './build-check'
 import { loadDemoScenarios, type DemoScenarioModule } from './brain-demo'
 import { labels } from './labels'
-import { parseReactArtifact, reactArtifactBytes, reactFilesText, serializeReactArtifact } from './artifact-files'
+import { artifactForm, parseReactArtifact, reactArtifactBytes, reactFilesText, serializeReactArtifact } from './artifact-files'
 import { applyArtifactPatches } from './patch'
 
 /** 卡片的公共字段由 card() 补上；正文按具体的卡片种类给。 */
@@ -188,6 +188,7 @@ async function replayScenario(
     source: 'demo',
     artifactRef: `v:${v1Id}`,
     sizeBytes: Buffer.byteLength(baseHtml, 'utf8'),
+    form: artifactForm(baseHtml),
   }
   cards.push(card({ kind: 'version', source: 'demo', status: 'done', versionId: v1.id, versionNumber: 1, title: v1.title }))
   cards.push(
@@ -228,6 +229,7 @@ async function replayScenario(
       source: 'demo',
       artifactRef: `v:${v2Id}`,
       sizeBytes: Buffer.byteLength(patchedHtml, 'utf8'),
+      form: artifactForm(patchedHtml),
     }
     versions.push(v2)
     currentVersionId = v2.id

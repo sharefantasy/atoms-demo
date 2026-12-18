@@ -176,7 +176,10 @@ const patchOutSchema = z.object({
 
 // 恢复调用的输出（ADR-0029）：补丁之外多一个判断与可选的验证项修订。修订是外部输入，形状在这里不拦——
 // 拦了会把一次合格的补丁一起丢掉；它由流水线核对（只许改步骤），不合规就不采用。
-const repairOutSchema = patchOutSchema.extend({
+// patch 允许为空数组：判断是"验证项写错、代码不用改"时，模型就回空补丁加修订后的验证项
+// （2026-12-18 实测：min(1) 把这个合法回答判死，落到文件清单解析，第二轮模型改回 {"files":[]}，草稿误写"files 数组是空的"）。
+const repairOutSchema = z.object({
+  patch: z.array(z.object({ find: z.string(), replace: z.string(), path: z.string().optional(), create: z.boolean().optional() })),
   diagnosis: z.unknown().optional(),
   verification: z.unknown().optional(),
 })
@@ -195,21 +198,12 @@ function extractJson(content: string): unknown {
   }
 }
 
-/** 从回复里取出 HTML 文档：文档前后的解释文字丢掉（实测模型偶尔在 </html> 之后再写一段说明）；找不到完整文档才算被截断。 */
-function extractHtml(raw: string): { html: string; truncated: boolean } {
-  const start = raw.search(/<!doctype html|<html[\s>]/i)
-  const end = raw.toLowerCase().lastIndexOf('</html>')
-  if (start < 0 || end < start) return { html: raw.trim(), truncated: true }
-  const html = raw.slice(start, end + '</html>'.length).trim()
-  // 切出来的"文档"没有一个真实换行、却带着字面 \n 或 \" 转义：是从 JSON 字符串里抠出来的残片，不是 HTML（2026-12-18 实测）
-  if (!html.includes('\n') && /\\n|\\"/.test(html)) return { html: raw.trim(), truncated: true }
-  return { html, truncated: false }
-}
+/** 从回复里取出 HTML 文档的旧提取已随产物形态收敛删除（ADR-0031 补记）：整份 HTML 回复按格式不合法处理。 */
 
 export function createModelBrain(gateway: ModelGateway, _config: Config): Brain {
-  async function callRaw(messages: ChatMessage[], io: BrainIo, json = false): Promise<string> {
+  async function callRaw(messages: ChatMessage[], io: BrainIo, json = false): Promise<{ content: string; finishReason: 'stop' | 'length' | null }> {
     const completion = await gateway.complete(messages, { signal: io.signal, hooks: io.hooks, json })
-    return completion.content
+    return completion
   }
 
   /** 一次 JSON 调用；校验失败且有额度时把具体原因附回去重试一次（重试也计额度）。retry 为 false 时不重试：简报与意见。 */
@@ -217,7 +211,7 @@ export function createModelBrain(gateway: ModelGateway, _config: Config): Brain 
     const attempt = [...messages]
     for (let i = 0; ; i++) {
       takeBudget(io.budget)
-      const raw = await callRaw(attempt, io, true)
+      const { content: raw } = await callRaw(attempt, io, true)
       let parsedJson: unknown
       try {
         parsedJson = extractJson(raw)
@@ -281,19 +275,21 @@ export function createModelBrain(gateway: ModelGateway, _config: Config): Brain 
     },
 
     async code(input): Promise<CodeOut> {
-      // React 多文件工程（ADR-0031）：回复是 JSON 文件清单；清单是 JSON 但不合法（带围栏、缺入口、路径越界……）
-      // 与其它 JSON 调用同一规则——把具体原因附回去重试一次（重试也计额度）。回复根本不是 JSON 才走旧单文件 HTML 提取。
+      // React 多文件工程（ADR-0031 及其收敛补记）：回复只有一种被接受的形态——JSON 文件清单。
+      // 是 JSON 但不合法（带围栏、缺入口、路径越界……）与根本不是 JSON（整份 HTML、纯文本）同一规则：
+      // 把具体原因附回去重试一次（重试也计额度），仍不合法如实抛出。不再从中抢救 HTML 残片，也不再收下整份 HTML。
       const attempt = codeMessages(input.spec, input.verification, input.plan, input.language)
       for (let i = 0; ; i++) {
         takeBudget(input.budget)
-        const raw = await callRaw(attempt, input)
+        const { content: raw, finishReason } = await callRaw(attempt, input)
+        // 输出被上限截断（finish_reason=length）：内容不完整，重试也一样——原样带回标截断，
+        // 由构建层检查"输出完整"如实拦下（不再靠数 </html> 判断截断，那是对单文件产物的判法）
+        if (finishReason === 'length') return { html: raw, truncated: true }
         const parsed = parseModelFiles(raw)
         if ('files' in parsed) return { html: serializeReactArtifact(parsed.files), truncated: false }
-        if (parsed.notJson) return extractHtml(raw)
-        // 清单是 JSON 但不合法：把具体原因附回去重试一次（重试也计额度）。不从中抢救 HTML 残片——
-        // 那是从 JSON 字符串里抠出来的（2026-12-18 实测存成过 325 字节的壳），宁可重试也不存残片。
-        if (i >= 1) throw new ContentError(`写代码的内容无法通过校验：${parsed.invalid}`)
-        attachError(attempt, raw, parsed.invalid)
+        const reason = parsed.notJson ? '回复不是 JSON 文件清单——不要输出整份 HTML 文档，按 {"files":[{"path","content"}]} 输出' : parsed.invalid
+        if (i >= 1) throw new ContentError(`写代码的内容无法通过校验：${reason}`)
+        attachError(attempt, raw, reason)
       }
     },
 
@@ -323,7 +319,7 @@ export function createModelBrain(gateway: ModelGateway, _config: Config): Brain 
         const attempt = repairMessages(input)
         for (let i = 0; ; i++) {
           takeBudget(input.budget)
-          const raw = await callRaw(attempt, input)
+          const { content: raw } = await callRaw(attempt, input)
           try {
             const parsed = repairOutSchema.safeParse(extractJson(raw))
             if (parsed.success) {
@@ -339,25 +335,22 @@ export function createModelBrain(gateway: ModelGateway, _config: Config): Brain 
           }
           const manifest = parseModelFiles(raw)
           if ('files' in manifest) return { html: serializeReactArtifact(manifest.files), truncated: false }
-          if (manifest.notJson) {
-            const whole = extractHtml(raw)
-            if (!whole.truncated) return whole
-            throw new ContentError('修复的内容既不是补丁也不是完整 HTML')
-          }
-          // 是 JSON 清单但不合法：原因附回去重试一次，与其它 JSON 调用同一规则；不从中抢救 HTML 残片
-          if (i >= 1) throw new ContentError(`修复的内容无法通过校验：${manifest.invalid}`)
-          attachError(attempt, raw, manifest.invalid)
+          // 不是补丁 JSON 也不是文件清单（ADR-0031 收敛补记）：整份 HTML 同样是格式不合法——原因附回去重试一次，
+          // 与其它 JSON 调用同一规则；不从中抢救 HTML 残片
+          const reason = manifest.notJson ? '回复不是补丁 JSON 也不是文件清单——不要输出整份 HTML 文档' : manifest.invalid
+          if (i >= 1) throw new ContentError(`修复的内容无法通过校验：${reason}`)
+          attachError(attempt, raw, reason)
         }
       }
       const attempt = repairMessages(input)
       for (let i = 0; ; i++) {
         takeBudget(input.budget)
-        const raw = await callRaw(attempt, input)
+        const { content: raw } = await callRaw(attempt, input)
         const parsed = parseModelFiles(raw)
         if ('files' in parsed) return { html: serializeReactArtifact(parsed.files), truncated: false }
-        if (parsed.notJson) return extractHtml(raw)
-        if (i >= 1) throw new ContentError(`修复的内容无法通过校验：${parsed.invalid}`)
-        attachError(attempt, raw, parsed.invalid)
+        const reason = parsed.notJson ? '回复不是 JSON 文件清单——不要输出整份 HTML 文档' : parsed.invalid
+        if (i >= 1) throw new ContentError(`修复的内容无法通过校验：${reason}`)
+        attachError(attempt, raw, reason)
       }
     },
   }

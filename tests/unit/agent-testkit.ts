@@ -383,9 +383,19 @@ export function passingResults(criteria: { criterion: string; kind: 'interaction
   return criteria.map((c) => ({ criterion: c.criterion, kind: c.kind, passed: true, error: '' }))
 }
 
-/** 一份能通过全部构建层检查的生成物。 */
+/** 旧的单文件 HTML 生成物（ADR-0031 收敛后 code 回复不再接受这种形态，仅为兼容仍在引用它的测试保留）。 */
 export const GOOD_HTML =
   '<!doctype html><html><head><meta charset="utf-8"><title>t</title></head><body data-test="app"><div data-test="out">v</div><script>const x = 1</script></body></html>'
+
+/** 一份能通过全部构建层检查的 React 文件清单（ADR-0031 收敛后 code 回复的唯一合法形态）；
+ * App.jsx 保留旧 GOOD_HTML 的两个可断言点：data-test='app' 根元素与 data-test='out' 的 'v'。 */
+export const GOOD_FILES_JSON = JSON.stringify({
+  files: [
+    { path: 'index.html', content: '<!doctype html>\n<html>\n<head><meta charset="utf-8"><title>t</title></head>\n<body><div id="root"></div></body>\n</html>' },
+    { path: 'src/main.jsx', content: "import React from 'react';\nimport { createRoot } from 'react-dom/client';\nimport App from './App';\ncreateRoot(document.getElementById('root')).render(<App />);" },
+    { path: 'src/App.jsx', content: "import React from 'react';\nexport default function App(){ return <div data-test='app'><span data-test='out'>v</span></div> }" },
+  ],
+})
 
 export const SPEC_JSON = JSON.stringify({
   spec: {
@@ -439,5 +449,5 @@ export const EDIT_CHANGE_JSON = JSON.stringify({
 })
 
 export const PATCH_JSON = JSON.stringify({
-  patch: [{ find: '<body data-test="app">', replace: '<body data-test="app"><div data-test="filter">筛选</div>' }],
+  patch: [{ path: 'src/App.jsx', find: "return <div data-test='app'>", replace: "return <div data-test='app'><div data-test='filter'>筛选</div>" }],
 })

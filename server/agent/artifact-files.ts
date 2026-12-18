@@ -18,6 +18,11 @@ export function isAllowedArtifactPath(path: string): boolean {
 }
 
 /** 存储字符串能解析成合法 react 清单就返回它；否则 null（调用方按旧单文件 HTML 处理）。 */
+/** 产物形态（ADR-0031 收敛补记）：给版本盖戳用——能按 react 工程解析就是 react，否则是旧单文件。 */
+export function artifactForm(raw: string): 'react' | 'html' {
+  return parseReactArtifact(raw) ? 'react' : 'html'
+}
+
 export function parseReactArtifact(raw: string): ReactArtifact | null {
   if (!raw.startsWith('{"kind":"react"')) return null
   let parsed: unknown

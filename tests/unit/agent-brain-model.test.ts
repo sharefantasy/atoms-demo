@@ -26,23 +26,26 @@ function codeInput(limit = 4): CodeInput {
 }
 
 describe('模型大脑：代码的提取', () => {
-  it('回复在文档前后带解释文字时，只取 HTML 文档，不算截断', async () => {
-    // 实测（2026-12-17，max 档）：模型在 </html> 之后又写了一段设计说明
-    const { gateway } = gatewayWith(`好的，下面是完整文件：\n${DOC}\n\n说明：数据经本地存储保存，刷新后仍在。`)
-    const out = await createModelBrain(gateway, testConfig()).code(codeInput())
-    expect(out).toEqual({ html: DOC, truncated: false })
+  // ADR-0031 收敛补记（2026-12-18）：产物只剩 React 文件清单一种形态，整份 HTML 回复按格式不合法处理。
+  it('回复是整份 HTML 文档：原因附回去重试一次，仍是文档就如实抛出（不再收下单文件）', async () => {
+    const html = `好的，下面是完整文件：\n${DOC}\n\n说明：数据经本地存储保存，刷新后仍在。`
+    const { gateway, complete } = gatewayWith(html, html)
+    await expect(createModelBrain(gateway, testConfig()).code(codeInput())).rejects.toThrow('回复不是 JSON 文件清单')
+    expect(complete).toHaveBeenCalledTimes(2)
+    const second = complete.mock.calls[1]?.[0] as ChatMessage[] | undefined
+    expect(second?.at(-1)?.content).toContain('不要输出整份 HTML 文档')
   })
 
-  it('模型用代码围栏包起来也取得到文档', async () => {
-    const { gateway } = gatewayWith('```html\n' + DOC + '\n```')
-    const out = await createModelBrain(gateway, testConfig()).code(codeInput())
-    expect(out).toEqual({ html: DOC, truncated: false })
+  it('HTML 用代码围栏包起来也一样被拒（不从中提取文档）', async () => {
+    const fenced = '```html\n' + DOC + '\n```'
+    const { gateway } = gatewayWith(fenced, fenced)
+    await expect(createModelBrain(gateway, testConfig()).code(codeInput())).rejects.toThrow('回复不是 JSON 文件清单')
   })
 
-  it('没有闭合的 </html> 才算被截断', async () => {
-    const { gateway } = gatewayWith('<!doctype html>\n<html><body><p>写到一半')
-    const out = await createModelBrain(gateway, testConfig()).code(codeInput())
-    expect(out.truncated).toBe(true)
+  it('回复写到一半（没有闭合）同样按格式不合法处理，不再单独报截断', async () => {
+    const half = '<!doctype html>\n<html><body><p>写到一半'
+    const { gateway } = gatewayWith(half, half)
+    await expect(createModelBrain(gateway, testConfig()).code(codeInput())).rejects.toThrow('回复不是 JSON 文件清单')
   })
 })
 
@@ -121,7 +124,12 @@ describe('模型大脑：JSON 的提取与重试', () => {
   })
 
   it('JSON 类调用要接口的 JSON 模式；写代码不要', async () => {
-    const { gateway, complete } = gatewayWith(JSON.stringify(good), DOC)
+    const manifest = JSON.stringify({ files: [
+      { path: 'index.html', content: '<!doctype html>\n<html><body><div id="root"></div></body></html>' },
+      { path: 'src/main.jsx', content: "import React from 'react'" },
+      { path: 'src/App.jsx', content: 'export default function App() { return <div data-test="app">你好</div> }' },
+    ] })
+    const { gateway, complete } = gatewayWith(JSON.stringify(good), manifest)
     const brain = createModelBrain(gateway, testConfig())
     await brain.spec({ ...io(), text: '做一个待办清单', mode: 'build' })
     await brain.code(codeInput())
@@ -195,5 +203,24 @@ describe('模型大脑：React 文件清单的解析（ADR-0031，2026-12-18 实
     await createModelBrain(gateway, testConfig()).repair(input)
     const first = complete.mock.calls[0]?.[0] as ChatMessage[] | undefined
     expect(first?.[0]?.content).toContain('上一轮的输出不可用：补丁命中不了')
+  })
+
+  // 2026-12-18 实测（待办清单重放）：模型判断"验证项写错了、代码不用改"，按提示词回 "patch": [] 加修订后的
+  // verification——这是合法的恢复（ADR-0029：只改验证项）。旧 schema 的 patch.min(1) 把它判成不合法，
+  // 落到文件清单解析里，第二轮被提醒后模型改回 {"files":[]}，草稿写"files 数组是空的"。
+  it('恢复判断是验证项写错：patch 为空数组也接受，verification 原样带回', async () => {
+    const reply = JSON.stringify({
+      diagnosis: '问题在验证项：勾选与删除落在同一条上',
+      patch: [],
+      verification: { checks: [{ criterion: '能添加', kind: 'interaction', steps: [{ type: 'wait', ms: 0 }] }] },
+    })
+    const { gateway, complete } = gatewayWith(reply)
+    const input: RepairInput = { ...io(), text: '做一个待办清单', spec: null, plan: null, verification: null, currentHtml: DOC, failedItems: [] }
+    const out = await createModelBrain(gateway, testConfig()).repair(input)
+    expect(out).toMatchObject({ patch: [] })
+    expect(complete).toHaveBeenCalledTimes(1)
+    const parsed = out as { diagnosis?: string; verification?: { checks: unknown[] } }
+    expect(parsed.diagnosis).toContain('验证项')
+    expect(parsed.verification?.checks).toHaveLength(1)
   })
 })

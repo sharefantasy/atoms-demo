@@ -29,7 +29,7 @@ import type { TeamRole } from '../../shared/team'
 import type { Store } from '../platform/store'
 import type { Config } from '../config'
 import { allPassed, runBuildCheck } from './build-check'
-import { parseReactArtifact, promptViewOfArtifact, reactArtifactBytes, reactFilesText } from './artifact-files'
+import { artifactForm, parseReactArtifact, promptViewOfArtifact, reactArtifactBytes, reactFilesText } from './artifact-files'
 import { dataTestNames } from './selectors'
 import type { Brain, BriefOut, BuildStepText, CallBudget, RepairOut, SpecOut } from './brain'
 import {
@@ -1528,6 +1528,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
           c.status = ok ? 'done' : 'failed'
           c.items = items
           c.criteria = criteria
+          c.host = report.host ?? 'client'
         }
       })
     }
@@ -1617,6 +1618,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
         source: ctx.source,
         artifactRef: `v:${versionId}`,
         sizeBytes,
+        form: artifactForm(ctx.html ?? ''),
       })
       p.currentVersionId = versionId
       p.cards.push({
@@ -2369,6 +2371,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
           c.status = ok ? 'done' : 'failed'
           c.items = items
           c.criteria = criteria
+          c.host = report.host ?? 'client'
         }
       })
     } else {
@@ -2931,6 +2934,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
           source: lane.source,
           artifactRef: `v:${versionId}`,
           sizeBytes,
+          form: artifactForm(html ?? ''),
         })
         p.currentVersionId = versionId
         p.cards.push({

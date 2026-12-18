@@ -16,8 +16,8 @@ import type {
 } from '../../../shared/types/platform'
 import type { PerspectiveRole } from '../../../shared/team'
 import { todoReactFiles, todoReactRaceFiles } from './artifacts/todo'
-import { pomodoroHtml } from './artifacts/pomodoro'
-import { habitHtml } from './artifacts/habit'
+import { pomodoroReactFiles } from './artifacts/pomodoro'
+import { habitReactFiles } from './artifacts/habit'
 
 export type L<T> = { zh: T; en: T }
 
@@ -58,7 +58,7 @@ export interface Scenario {
   buildSteps: L<{ title: string; detail: string; items: string[] }[]>
   verification: VerificationPlan
   files: Record<string, string>
-  /** react 多文件工程（ADR-0031）：files 是文件映射，演示大脑序列化成清单存库；单文件场景只有 index.html。 */
+  /** react 多文件工程（ADR-0031）：files 是文件映射，演示大脑序列化成清单存库；三条场景都是 react 工程，单文件形态已下线。 */
   react?: boolean
   report: L<ReportData>
   expected: ExpectedResult
@@ -624,25 +624,31 @@ const pomodoroDurationCheck: CriterionCheck = {
   ],
 }
 
-const pomodoroDurationPatchList: { find: string; replace: string }[] = [
+const pomodoroDurationPatchList: { path: string; find: string; replace: string }[] = [
   {
-    find: "<div class='durations' id='durations'></div>",
+    // App.jsx：时钟上方加一排时长按钮，当前时长高亮
+    path: 'src/App.jsx',
+    find: '      <div className="clock" data-test="time">{fmt(left)}</div>',
     replace: [
-      "<div class='durations' id='durations'>",
-      "<button class='chip' data-test='duration-15' type='button'></button>",
-      "<button class='chip' data-test='duration-25' type='button'></button>",
-      "<button class='chip' data-test='duration-5' type='button'></button>",
-      '</div>',
+      '      <div className="durations" id="durations">',
+      '        <button className={total === 900 ? \'chip on\' : \'chip\'} data-test="duration-15" type="button" onClick={() => pickDuration(900)}>15 min</button>',
+      '        <button className={total === 1500 ? \'chip on\' : \'chip\'} data-test="duration-25" type="button" onClick={() => pickDuration(1500)}>25 min</button>',
+      '        <button className={total === 300 ? \'chip on\' : \'chip\'} data-test="duration-5" type="button" onClick={() => pickDuration(300)}>5 min</button>',
+      '      </div>',
+      '      <div className="clock" data-test="time">{fmt(left)}</div>',
     ].join('\n'),
   },
   {
-    find: "function resetTimer(){left=total;stopTick();state='idle';paint()}",
+    // App.jsx：时长切换函数，紧挨重置函数
+    path: 'src/App.jsx',
+    find: '  function resetTimer() {',
     replace: [
-      'function resetTimer(){left=total;stopTick();state=\'idle\';paint()}',
-      "var DURATIONS=[['duration-15',900],['duration-25',1500],['duration-5',300]]",
-      "DURATIONS.forEach(function(p){var b=document.querySelector('[data-test=\"'+p[0]+'\"]');if(!b)return;b.textContent=Math.floor(p[1]/60)+' min';b.addEventListener('click',function(){total=p[1];resetTimer();paintDurations()})})",
-      "function paintDurations(){DURATIONS.forEach(function(p){var b=document.querySelector('[data-test=\"'+p[0]+'\"]');if(b)b.className=total===p[1]?'chip on':'chip'})}",
-      'paintDurations()',
+      '  function pickDuration(seconds) {',
+      '    setTotal(seconds);',
+      '    setLeft(seconds);',
+      "    setState('idle');",
+      '  }',
+      '  function resetTimer() {',
     ].join('\n'),
   },
 ]
@@ -669,17 +675,17 @@ const pomodoroDurationPatch: ScenarioPatch = {
   patch: pomodoroDurationPatchList,
   report: {
     zh: {
-      changed: ['在计时器上方加了时长选择：15、25、5 分钟', '只改了时长按钮和重置函数两处，计时逻辑未动'],
+      changed: ['在计时器上方加了时长选择：15、25、5 分钟', '只改了 App.jsx 两处：时长按钮一排与一个时长切换函数，计时逻辑未动'],
       verified: ['三个时长都能切换，时间显示变为对应的满格', '开始、暂停、重置与完成计数不受影响'],
       unverified: ['时长选择不持久化：刷新后回到 25 分钟', '未做：自定义时长的输入'],
     },
     en: {
-      changed: ['Duration choices above the timer: 15, 25 and 5 minutes', 'Only two spots changed: the buttons and the reset function'],
+      changed: ['Duration choices above the timer: 15, 25 and 5 minutes', 'Only two spots in App.jsx changed: the row of duration buttons and a small switch function; timer logic untouched'],
       verified: ['All three durations switch, and the clock shows the matching full time', 'Start, pause, reset and the completion count are unaffected'],
       unverified: ['The chosen duration is not persisted: a refresh goes back to 25 minutes', 'Not done: a custom duration input'],
     },
   },
-  expected: expectedOf('3c42f3ff8b1c6f114f7d95ab85c41f72d684377d0e8d6889bc36f2569161effc', pomodoroDurationVerification),
+  expected: expectedOf('44181caebb217ca057a99a2de1227a0581a58e739aec9b8cb79e7d3a8ecdceec', pomodoroDurationVerification),
 }
 
 function makePomodoro(): Scenario {
@@ -790,11 +796,11 @@ function makePomodoro(): Scenario {
     },
     plan: {
       zh: {
-        summary: '单文件实现：一个状态机（待开始、进行中、已暂停）加一个大字时钟；剩余时间按 Date.now 的差值算，今日计数经存储桥按日期落库。',
+        summary: 'React 多文件工程：App.jsx 里一个状态机（待开始、进行中、已暂停）加一个大字时钟；剩余时间按 Date.now 的差值算，今日计数存 localStorage（平台垫实现）按日期落库。',
         steps: [
-          { title: '初始化工作区', detail: '单文件骨架：深色样式、双语文案表、存储桥兜底' },
-          { title: '计时状态机', detail: '开始记下结束时刻，暂停记下剩余秒数，重置回到满格；每 250 毫秒重绘一次' },
-          { title: '今日计数与示例', detail: '"完成一个"把计数加一并落库；首次打开预置 3 条示例记录（计数 3），带"清空示例"' },
+          { title: '初始化工作区', detail: '搭 React 工程骨架：index.html、main.jsx 入口与全局样式，深色底与双语文案表' },
+          { title: '计时状态机', detail: '开始记下结束时刻，暂停记下剩余秒数，重置回到满格；计时器用 useEffect 里的 250 毫秒间隔，卸载时清理' },
+          { title: '今日计数与示例', detail: '"完成一个"把计数加一并存 localStorage；首次打开预置 3 条示例记录（计数 3），带"清空示例"' },
         ],
         decisions: [
           { title: '倒计时用结束时刻的差值', reason: '不受定时器漂移与标签页休眠影响，走时准确' },
@@ -809,11 +815,11 @@ function makePomodoro(): Scenario {
         ],
       },
       en: {
-        summary: 'Single-file build: a three-state machine (Ready, Running, Paused) plus a large clock. Remaining time comes from Date.now deltas; today\'s count is persisted per day through the storage bridge.',
+        summary: 'React project: a three-state machine (Ready, Running, Paused) plus a large clock in App.jsx. Remaining time comes from Date.now deltas; today\'s count is persisted per day in localStorage (platform-shimmed).',
         steps: [
-          { title: 'Set up the workspace', detail: 'Single-file skeleton: dark styles, bilingual copy table, storage-bridge fallback' },
-          { title: 'Timer state machine', detail: 'Start records the end instant, pause records the seconds left, reset restores the full time; repaint every 250 ms' },
-          { title: 'Today\'s count and samples', detail: '"Complete one" increments and persists the count; first open seeds 3 sample records (count 3) with a "Clear samples" entry' },
+          { title: 'Set up the workspace', detail: 'React skeleton: index.html, the main.jsx entry and global styles; dark base and a bilingual copy table' },
+          { title: 'Timer state machine', detail: 'Start records the end instant, pause records the seconds left, reset restores the full time; a 250 ms interval inside useEffect, cleared on unmount' },
+          { title: 'Today\'s count and samples', detail: '"Complete one" increments and persists the count to localStorage; first open seeds 3 sample records (count 3) with a "Clear samples" entry' },
         ],
         decisions: [
           { title: 'Countdown from the end instant', reason: 'Immune to timer drift and background-tab throttling, so the clock stays honest' },
@@ -832,53 +838,54 @@ function makePomodoro(): Scenario {
       zh: [
         {
           title: '初始化工作区',
-          detail: '建立单文件应用的骨架',
-          items: ['深色底与系统字体的基础样式', '中英双语文案表，按浏览器语言取', '存储桥不存在时显示"数据不会保存"的提示，不报错'],
+          detail: '搭 React 工程的骨架',
+          items: ['index.html 与 src/main.jsx：挂载点与入口', '深色底与系统字体的基础样式', '中英双语文案表，按浏览器语言取', '没有存储接口时显示"数据不会保存"的提示，不报错'],
         },
         {
           title: '写代码：计时状态机',
           detail: '实现开始、暂停、重置',
-          items: ['开始记下结束时刻，倒计时按 Date.now 的差值算', '暂停记下剩余秒数，重置回到 25:00', '状态点：待开始 ○、进行中 ●、已暂停 ◐'],
+          items: ['开始记下结束时刻，倒计时按 Date.now 的差值算', '暂停记下剩余秒数，重置回到 25:00；计时器用 useEffect 里的 250 毫秒间隔，卸载时清理', '状态点：待开始 ○、进行中 ●、已暂停 ◐'],
         },
         {
           title: '写代码：今日计数与示例',
           detail: '接上 localStorage 并预置示例',
-          items: ['"完成一个"把计数加一，按当天日期落库，键为 pomodoro.count', '隔天打开自动归零', '首次打开预置 3 条示例记录；"清空示例"只清示例计数'],
+          items: ['"完成一个"把计数加一，按当天日期存 localStorage（平台垫实现），键为 pomodoro.count', '隔天打开自动归零', '首次打开预置 3 条示例记录；"清空示例"只清示例计数'],
         },
       ],
       en: [
         {
           title: 'Set up the workspace',
-          detail: 'Skeleton of the single-file app',
-          items: ['Dark base styles with the system font stack', 'Bilingual copy table picked by browser language', 'A "data will not be saved" notice when the storage bridge is missing'],
+          detail: 'Scaffold the React project',
+          items: ['index.html and src/main.jsx: the mount point and the entry', 'Dark base styles with the system font stack', 'Bilingual copy table picked by browser language', 'A "data will not be saved" notice when no storage is available'],
         },
         {
           title: 'Write code: the timer state machine',
           detail: 'Start, pause, reset',
-          items: ['Start records the end instant; the countdown uses Date.now deltas', 'Pause records seconds left; reset restores 25:00', 'State dots: Ready ○, Running ●, Paused ◐'],
+          items: ['Start records the end instant; the countdown uses Date.now deltas', 'Pause records seconds left; reset restores 25:00; the interval runs inside useEffect and is cleared on unmount', 'State dots: Ready ○, Running ●, Paused ◐'],
         },
         {
           title: 'Write code: today\'s count and samples',
           detail: 'Wire localStorage and seed samples',
-          items: ['"Complete one" increments the count and saves it per day under key pomodoro.count', 'A new day starts from zero', 'First open seeds 3 sample records; "Clear samples" clears only the sample count'],
+          items: ['"Complete one" increments the count and saves it per day under key pomodoro.count in localStorage (platform-shimmed)', 'A new day starts from zero', 'First open seeds 3 sample records; "Clear samples" clears only the sample count'],
         },
       ],
     },
     verification: pomodoroVerification,
-    files: { 'index.html': pomodoroHtml },
+    files: pomodoroReactFiles,
+    react: true,
     report: {
       zh: {
-        changed: ['新建 index.html：深色的单文件番茄计时器', '倒计时按结束时刻的差值走；今日计数按日期落库，预置 3 条示例记录'],
+        changed: ['新建 React 工程：index.html、src/main.jsx、src/App.jsx、src/styles.css 四个文件', '倒计时按结束时刻的差值走；今日计数按日期存 localStorage（平台垫实现），预置 3 条示例记录'],
         verified: ['开始、暂停、重置的状态切换正确', '重置后时间回到 25:00', '"完成一个"使今日计数加一', '刷新后今日计数还在'],
         unverified: ['未做：休息轮换、声音提醒与历史统计——规格里明确不做', '未做完整的 25 分钟走时实测（验证用"完成一个"代替等待）；建议下一步：试一句内置修改"时长可以选 15、25、5 分钟"'],
       },
       en: {
-        changed: ['Created index.html: a dark single-file pomodoro timer', 'The countdown runs on wall-clock deltas; today\'s count is persisted per day, with 3 sample records'],
+        changed: ['Created a React project: index.html, src/main.jsx, src/App.jsx and src/styles.css', 'The countdown runs on wall-clock deltas; today\'s count is persisted per day in localStorage (platform-shimmed), with 3 sample records'],
         verified: ['Start, pause and reset switch states correctly', 'Reset brings the clock back to 25:00', '"Complete one" adds 1 to today\'s count', 'Today\'s count survives a refresh'],
         unverified: ['Not done: break rotation, sound alerts and history charts — out of scope by the spec', 'A full 25-minute run was not measured (verification uses "Complete one" instead of waiting); suggested next: try the built-in edit "pick a duration of 15, 25 or 5 minutes"'],
       },
     },
-    expected: expectedOf('2dbcab922d297f44ba7449d8ce47bf5e6504f780db3b9c306b3a6003c3260481', pomodoroVerification),
+    expected: expectedOf('ec73cc01d89dd97b0f82920f3ed8bbf1fc9b9f1fbc009a5fc873ce1f60821ce2', pomodoroVerification),
     patches: [pomodoroDurationPatch],
   }
 }
@@ -935,25 +942,37 @@ const habitWeekRateCheck: CriterionCheck = {
   ],
 }
 
-const habitWeekRatePatchList: { find: string; replace: string }[] = [
+const habitWeekRatePatchList: { path: string; find: string; replace: string }[] = [
   {
-    find: "<div class='stat' id='stat'></div>",
-    replace: "<div class='stat' id='stat'><span class='stat-label' id='weekrate-label'></span><span class='stat-value' data-test='week-rate' id='weekrate-value'>0%</span></div>",
+    // App.jsx：顶部空卡片填上完成率
+    path: 'src/App.jsx',
+    find: '      <div className="stat" id="stat"></div>',
+    replace: '      <div className="stat" id="stat"><span className="stat-label">{T(\'weekRate\')}</span><span className="stat-value" data-test="week-rate">{weekRateOf(habits)}</span></div>',
   },
   {
-    find: "zh:{title:'习惯打卡表',ph:'添加一个习惯…',add:'添加',empty:'还没有习惯，先添加一条',unit:' 天',sampleHint:'含示例习惯，可一键清空',clear:'清空示例',noSave:'当前环境没有存储接口，数据不会保存'},",
-    replace: "zh:{title:'习惯打卡表',ph:'添加一个习惯…',add:'添加',empty:'还没有习惯，先添加一条',weekRate:'本周完成率',unit:' 天',sampleHint:'含示例习惯，可一键清空',clear:'清空示例',noSave:'当前环境没有存储接口，数据不会保存'},",
+    // App.jsx：中文文案表加"本周完成率"
+    path: 'src/App.jsx',
+    find: "  zh: { title: '习惯打卡表', ph: '添加一个习惯…', add: '添加', empty: '还没有习惯，先添加一条', unit: ' 天', sampleHint: '含示例习惯，可一键清空', clear: '清空示例', noSave: '当前环境没有存储接口，数据不会保存' },",
+    replace: "  zh: { title: '习惯打卡表', ph: '添加一个习惯…', add: '添加', empty: '还没有习惯，先添加一条', weekRate: '本周完成率', unit: ' 天', sampleHint: '含示例习惯，可一键清空', clear: '清空示例', noSave: '当前环境没有存储接口，数据不会保存' },",
   },
   {
-    find: "en:{title:'Habit tracker',ph:'Add a habit…',add:'Add',empty:'No habits yet. Add one above.',unit:' days',sampleHint:'Sample habits included',clear:'Clear samples',noSave:'No storage bridge here, so data will not be saved.'}",
-    replace: "en:{title:'Habit tracker',ph:'Add a habit…',add:'Add',empty:'No habits yet. Add one above.',weekRate:'This week',unit:' days',sampleHint:'Sample habits included',clear:'Clear samples',noSave:'No storage bridge here, so data will not be saved.'}",
+    // App.jsx：英文文案表加"This week"
+    path: 'src/App.jsx',
+    find: "  en: { title: 'Habit tracker', ph: 'Add a habit…', add: 'Add', empty: 'No habits yet. Add one above.', unit: ' days', sampleHint: 'Sample habits included', clear: 'Clear samples', noSave: 'No storage bridge here, so data will not be saved.' },",
+    replace: "  en: { title: 'Habit tracker', ph: 'Add a habit…', add: 'Add', empty: 'No habits yet. Add one above.', weekRate: 'This week', unit: ' days', sampleHint: 'Sample habits included', clear: 'Clear samples', noSave: 'No storage bridge here, so data will not be saved.' },",
   },
   {
-    find: "function render(){var box=document.getElementById('list');box.innerHTML='';if(habits.length===0){var e=document.createElement('li');e.className='empty';e.textContent=T('empty');box.appendChild(e)}habits.forEach(addRow);paintFoot()}",
+    // App.jsx：完成率函数，紧挨 App 组件
+    path: 'src/App.jsx',
+    find: 'export default function App() {',
     replace: [
-      "function render(){var box=document.getElementById('list');box.innerHTML='';if(habits.length===0){var e=document.createElement('li');e.className='empty';e.textContent=T('empty');box.appendChild(e)}habits.forEach(addRow);paintFoot();paintRate()}",
-      "function paintRate(){var el=document.getElementById('weekrate-value');if(!el)return;var n=0;var d=0;habits.forEach(function(h){n++;if(h.days.indexOf(dayKey())>=0)d++});el.textContent=n===0?'0%':String(Math.round(d*100/n))+'%'}",
-      "var rateLabel=document.getElementById('weekrate-label');if(rateLabel)rateLabel.textContent=T('weekRate')",
+      'function weekRateOf(list) {',
+      "  if (list.length === 0) return '0%';",
+      '  const done = list.filter((h) => h.days.indexOf(dayKey()) >= 0).length;',
+      "  return String(Math.round((done * 100) / list.length)) + '%';",
+      '}',
+      '',
+      'export default function App() {',
     ].join('\n'),
   },
 ]
@@ -980,17 +999,17 @@ const habitWeekRatePatch: ScenarioPatch = {
   patch: habitWeekRatePatchList,
   report: {
     zh: {
-      changed: ['顶部加了一张"本周完成率"卡片：已打卡习惯数 ÷ 习惯总数', '只改了完成率卡片、文案表和渲染函数三处，打卡逻辑未动'],
+      changed: ['顶部加了一张"本周完成率"卡片：已打卡习惯数 ÷ 习惯总数', '只改了 App.jsx：完成率卡片、中英文案表与一个计算函数，打卡逻辑未动'],
       verified: ['打卡后完成率即时更新', '全部习惯打卡后显示 100%', '原有三条完成标准照常通过'],
       unverified: ['完成率的口径是"今天已打卡 ÷ 全部习惯"，不是按自然周逐日累计——需要严格按周统计时可以说一句再做', '未做：按周视图逐天展示'],
     },
     en: {
-      changed: ['A "week completion rate" card at the top: checked habits ÷ total habits', 'Only three spots changed: the rate card, the copy table and the render function'],
+      changed: ['A "week completion rate" card at the top: checked habits ÷ total habits', 'Only App.jsx changed: the rate card, both copy lines and one small function; check-in logic untouched'],
       verified: ['The rate updates right after a check-in', 'It reads 100% once every habit is checked', 'All three original criteria still pass'],
       unverified: ['The rate counts today\'s check-ins over all habits, not a strict per-day week total — ask for one if you need that', 'Not done: a weekly view with per-day columns'],
     },
   },
-  expected: expectedOf('fbeef337e4ddd3bbd6e97fb6735cfc59ea50a4db4b65b224c3e4b752593959e9', habitWeekRateVerification),
+  expected: expectedOf('63aac09c06aaedceac0211b5dc10f41d98d050626599d0e6974d5c1b89d63d6c', habitWeekRateVerification),
 }
 
 function makeHabit(): Scenario {
@@ -1101,11 +1120,11 @@ function makeHabit(): Scenario {
     },
     plan: {
       zh: {
-        summary: '单文件实现：一个习惯数组，每条带打卡日期列表；连续天数从今天（或昨天）往前数连续日期，数据经存储桥落库。',
+        summary: 'React 多文件工程：一个习惯数组，每条带打卡日期列表，行渲染拆在 HabitRow.jsx；连续天数从今天（或昨天）往前数连续日期，数据存 localStorage（平台垫实现）。',
         steps: [
-          { title: '初始化工作区', detail: '单文件骨架：深色样式、双语文案表、存储桥兜底' },
-          { title: '习惯列表与打卡', detail: '输入行添加习惯，每条带打卡按钮与连续天数；打卡即把今天的日期写进该习惯的日期列表' },
-          { title: '存储与示例', detail: '习惯数组 JSON 序列化后经 window.atoms 读写；首次打开预置 4 条示例习惯，带"清空示例"' },
+          { title: '初始化工作区', detail: '搭 React 工程骨架：index.html、main.jsx 入口与全局样式，深色底与双语文案表' },
+          { title: '习惯列表与打卡', detail: '输入行添加习惯，每行带打卡按钮与连续天数；打卡即把今天的日期写进该习惯的日期列表' },
+          { title: '存储与示例', detail: '习惯数组 JSON 序列化后存 localStorage（平台垫实现）；首次打开预置 4 条示例习惯，带"清空示例"' },
         ],
         decisions: [
           { title: '连续天数按连续自然日', reason: '口径直观，与常见打卡应用一致；断一天归零才有"坚持"的含义' },
@@ -1119,11 +1138,11 @@ function makeHabit(): Scenario {
         ],
       },
       en: {
-        summary: 'Single-file build: one habit array where each habit keeps the list of dates it was checked. The streak counts consecutive dates back from today (or yesterday); data is persisted through the storage bridge.',
+        summary: 'React project: one habit array where each habit keeps the list of dates it was checked, with rows rendered by HabitRow.jsx. The streak counts consecutive dates back from today (or yesterday); data is persisted in localStorage (platform-shimmed).',
         steps: [
-          { title: 'Set up the workspace', detail: 'Single-file skeleton: dark styles, bilingual copy table, storage-bridge fallback' },
+          { title: 'Set up the workspace', detail: 'React skeleton: index.html, the main.jsx entry and global styles; dark base and a bilingual copy table' },
           { title: 'Habit list and check-ins', detail: 'An input row adds habits; each row has a check button and its streak. Checking in writes today\'s date into that habit\'s date list' },
-          { title: 'Storage and samples', detail: 'The array is JSON-serialized through window.atoms; first open seeds 4 sample habits with a "Clear samples" entry' },
+          { title: 'Storage and samples', detail: 'The array is JSON-serialized into localStorage (platform-shimmed); first open seeds 4 sample habits with a "Clear samples" entry' },
         ],
         decisions: [
           { title: 'Streaks count calendar days', reason: 'The most intuitive reading, consistent with common trackers; a missed day resetting to zero is what makes a streak mean something' },
@@ -1141,53 +1160,54 @@ function makeHabit(): Scenario {
       zh: [
         {
           title: '初始化工作区',
-          detail: '建立单文件应用的骨架',
-          items: ['深色底与系统字体的基础样式', '中英双语文案表，按浏览器语言取', '存储桥不存在时显示"数据不会保存"的提示，不报错'],
+          detail: '搭 React 工程的骨架',
+          items: ['index.html 与 src/main.jsx：挂载点与入口', '深色底与系统字体的基础样式', '中英双语文案表，按浏览器语言取', '没有存储接口时显示"数据不会保存"的提示，不报错'],
         },
         {
           title: '写代码：习惯列表与打卡',
           detail: '实现添加与打卡',
-          items: ['输入行：回车与按钮都能添加，空输入忽略', '习惯行：打卡按钮、名称、连续天数', '打卡即把今天的日期写进该习惯的日期列表，再点一次取消'],
+          items: ['输入行：回车与按钮都能添加，空输入忽略', '习惯行（HabitRow.jsx）：打卡按钮、名称、连续天数', '打卡即把今天的日期写进该习惯的日期列表，再点一次取消'],
         },
         {
           title: '写代码：连续天数与示例',
           detail: '接上 localStorage 并预置示例',
-          items: ['连续天数从今天（或昨天）往前数连续日期，展示时现算', '习惯数组经 window.atoms 读写，键为 habit.list', '首次打开预置 4 条示例习惯（含历史打卡）；"清空示例"只删示例'],
+          items: ['连续天数从今天（或昨天）往前数连续日期，展示时现算', '习惯数组存 localStorage（平台垫实现），键为 habit.list', '首次打开预置 4 条示例习惯（含历史打卡）；"清空示例"只删示例'],
         },
       ],
       en: [
         {
           title: 'Set up the workspace',
-          detail: 'Skeleton of the single-file app',
-          items: ['Dark base styles with the system font stack', 'Bilingual copy table picked by browser language', 'A "data will not be saved" notice when the storage bridge is missing'],
+          detail: 'Scaffold the React project',
+          items: ['index.html and src/main.jsx: the mount point and the entry', 'Dark base styles with the system font stack', 'Bilingual copy table picked by browser language', 'A "data will not be saved" notice when no storage is available'],
         },
         {
           title: 'Write code: habits and check-ins',
           detail: 'Add and check in',
-          items: ['Input row: Enter and the button both add; empty input ignored', 'Habit row: check button, name, streak', 'Checking in writes today\'s date into the habit\'s date list; a second click unchecks'],
+          items: ['Input row: Enter and the button both add; empty input ignored', 'Habit row (HabitRow.jsx): check button, name, streak', 'Checking in writes today\'s date into the habit\'s date list; a second click unchecks'],
         },
         {
           title: 'Write code: streaks and samples',
           detail: 'Wire localStorage and seed samples',
-          items: ['The streak counts consecutive dates back from today (or yesterday), computed at render time', 'The array is stored under key habit.list via window.atoms', 'First open seeds 4 sample habits (with check-in history); "Clear samples" removes samples only'],
+          items: ['The streak counts consecutive dates back from today (or yesterday), computed at render time', 'The array is stored under key habit.list in localStorage (platform-shimmed)', 'First open seeds 4 sample habits (with check-in history); "Clear samples" removes samples only'],
         },
       ],
     },
     verification: habitVerification,
-    files: { 'index.html': habitHtml },
+    files: habitReactFiles,
+    react: true,
     report: {
       zh: {
-        changed: ['新建 index.html：深色的单文件习惯打卡表', '打卡按日期落库；预置 4 条示例习惯（含历史打卡）与"清空示例"入口'],
+        changed: ['新建 React 工程：index.html、src/main.jsx、src/App.jsx、src/HabitRow.jsx、src/styles.css 五个文件', '打卡按日期存 localStorage（平台垫实现）；预置 4 条示例习惯（含历史打卡）与"清空示例"入口'],
         verified: ['添加习惯后列表出现该习惯', '打卡后连续天数显示为 1', '打卡记录刷新后还在'],
         unverified: ['未做：周视图、月视图与提醒推送——规格里明确不做', '连续天数只按自然日粗算，跨年与跨月的边界未专门测；建议下一步：试一句内置修改"加一个本周完成率"'],
       },
       en: {
-        changed: ['Created index.html: a dark single-file habit tracker', 'Check-ins are saved per date; 4 sample habits (with history) and a "Clear samples" entry included'],
+        changed: ['Created a React project: index.html, src/main.jsx, src/App.jsx, src/HabitRow.jsx and src/styles.css', 'Check-ins are saved per date in localStorage (platform-shimmed); 4 sample habits (with history) and a "Clear samples" entry included'],
         verified: ['A habit appears in the list right after it is added', 'The streak reads 1 after a check-in', 'Check-ins survive a refresh'],
         unverified: ['Not done: weekly/monthly views and reminders — out of scope by the spec', 'Streak math is a simple calendar-day count; year and month boundaries were not specifically tested. Suggested next: try the built-in edit "add a week completion rate"'],
       },
     },
-    expected: expectedOf('b25d54e62a8d1ec0c531776ddc51d368d12334f9b976cc3773521b2af00e50ea', habitVerification),
+    expected: expectedOf('bf5fd233286fece5d938b1c2ad5dffeb05d403f484792b82d84d700d2e39d5e5', habitVerification),
     patches: [habitWeekRatePatch],
   }
 }

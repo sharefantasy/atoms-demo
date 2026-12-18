@@ -6,7 +6,7 @@ import type { CallHooks, ChatMessage, ModelGateway } from '../../server/agent/mo
 import { ModelError } from '../../server/agent/model/errors'
 import { createPipeline } from '../../server/agent/pipeline'
 import {
-  GOOD_HTML,
+  GOOD_FILES_JSON,
   MemStore,
   PLAN_JSON,
   SPEC_JSON,
@@ -132,13 +132,13 @@ async function finishAtVerification(store: MemStore, pipeline: Pipeline, tracker
   await done.catch(() => undefined)
 }
 
-const mainReplies = { spec: withAssembly, plan: PLAN_JSON, code: GOOD_HTML }
+const mainReplies = { spec: withAssembly, plan: PLAN_JSON, code: GOOD_FILES_JSON }
 
 describe('流水线：开关关着', () => {
   it('没有简报、角色与汇总的调用，也没有研讨的卡片；规格的消息与原来相同；写规格时运行状态是"正在写规格"', async () => {
     let release!: () => void
     const gate = new Promise<void>((resolve) => (release = resolve))
-    const { store, pipeline, gw, tracker } = await setup({ spec: { wait: gate, content: SPEC_JSON }, plan: PLAN_JSON, code: GOOD_HTML }, { on: false })
+    const { store, pipeline, gw, tracker } = await setup({ spec: { wait: gate, content: SPEC_JSON }, plan: PLAN_JSON, code: GOOD_FILES_JSON }, { on: false })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const done = pipeline.start(projectId)
     await waitFor(() => gw.calls.length === 1)
@@ -337,7 +337,7 @@ describe('流水线：开关开着', () => {
   })
 
   it('两位在说、两位排队时点停止：四张都变成已停止，已完成的内容进草稿区，停在第 2 步', async () => {
-    const { store, pipeline, gw, tracker } = await setup({ brief: BRIEF4, product: { hang: true }, design: { hang: true }, spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML })
+    const { store, pipeline, gw, tracker } = await setup({ brief: BRIEF4, product: { hang: true }, design: { hang: true }, spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const settled = tracker.waitNext()
     const done = pipeline.start(projectId)
@@ -359,7 +359,7 @@ describe('流水线：开关开着', () => {
   })
 
   it('额度只够再请一位：第二位就不请了——两位同时过检查，后一位看到的是前一位已经计过的数', async () => {
-    const { store, pipeline, gw, tracker } = await setup({ brief: BRIEF4, ...SAID4, spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML }, { callsFirst: 4 })
+    const { store, pipeline, gw, tracker } = await setup({ brief: BRIEF4, ...SAID4, spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON }, { callsFirst: 4 })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const settled = tracker.waitNext()
     const done = pipeline.start(projectId)
@@ -389,7 +389,7 @@ describe('流水线：开关开着', () => {
       design: { wait: gate, content: say('design') },
       spec: SPEC_JSON,
       plan: PLAN_JSON,
-      code: GOOD_HTML,
+      code: GOOD_FILES_JSON,
     })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const done = pipeline.start(projectId)
@@ -486,7 +486,7 @@ describe('流水线：开关开着', () => {
   })
 
   it('简报的回复不合法：简报卡失败并写明下一步，不请任何人，规格照常产出', async () => {
-    const { store, pipeline, gw, tracker } = await setup({ brief: '这不是 JSON', spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML })
+    const { store, pipeline, gw, tracker } = await setup({ brief: '这不是 JSON', spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const done = pipeline.start(projectId)
     await finishAtVerification(store, pipeline, tracker, projectId, done)
@@ -521,7 +521,7 @@ describe('流水线：开关开着', () => {
         verifier: say('verifier'),
         spec: SPEC_JSON,
         plan: PLAN_JSON,
-        code: GOOD_HTML,
+        code: GOOD_FILES_JSON,
       },
       { callsFirst: 5 },
     )
@@ -549,7 +549,7 @@ describe('流水线：开关开着', () => {
   })
 
   it('使用者点停止：进行中的卡片变成已停止，已完成的内容进草稿区，停在第 2 步', async () => {
-    const { store, pipeline, gw, tracker } = await setup({ brief: { hang: true }, spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML })
+    const { store, pipeline, gw, tracker } = await setup({ brief: { hang: true }, spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const settled = tracker.waitNext()
     const done = pipeline.start(projectId)
@@ -578,7 +578,7 @@ describe('流水线：开关开着', () => {
   })
 
   it('模型的瞬时错误：那一张卡失败，规格照常产出，不切演示模式', async () => {
-    const { store, pipeline, gw, tracker } = await setup({ brief: { error: new ModelError('transient', '模型接口返回 503') }, spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML })
+    const { store, pipeline, gw, tracker } = await setup({ brief: { error: new ModelError('transient', '模型接口返回 503') }, spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const done = pipeline.start(projectId)
     await finishAtVerification(store, pipeline, tracker, projectId, done)
@@ -592,7 +592,7 @@ describe('流水线：开关开着', () => {
   })
 
   it('Key 类的错误不被研讨吞掉：那一张卡失败，平台照旧切到演示模式重跑，出演示的研讨', async () => {
-    const { store, pipeline, gw, tracker } = await setup({ brief: { error: new ModelError('key-invalid', '模型接口返回 401') }, spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML })
+    const { store, pipeline, gw, tracker } = await setup({ brief: { error: new ModelError('key-invalid', '模型接口返回 401') }, spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const done = pipeline.start(projectId)
     await finishAtVerification(store, pipeline, tracker, projectId, done)
@@ -658,7 +658,7 @@ describe('流水线：开关开着', () => {
   it('草稿里已有规格：从草稿继续时不重新研讨，也不出新卡片', async () => {
     const spec = { title: '待办清单', goal: '做一个待办清单', points: ['添加'], criteria: ['c1'], outOfScope: [] }
     const verification: VerificationPlan = { checks: [{ criterion: 'c1', kind: 'interaction', steps: [{ type: 'expect', selector: '[data-test=app]' }] }] }
-    const { store, pipeline, gw, tracker } = await setup({ plan: PLAN_JSON, code: GOOD_HTML })
+    const { store, pipeline, gw, tracker } = await setup({ plan: PLAN_JSON, code: GOOD_FILES_JSON })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const draft: Draft = {
       id: 'draft-1',

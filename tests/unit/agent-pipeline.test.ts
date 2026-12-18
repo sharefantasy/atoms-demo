@@ -6,7 +6,7 @@ import { ModelError } from '../../server/agent/model/errors'
 import {
   EDIT_CHANGE_JSON,
   EDIT_QUESTION_JSON,
-  GOOD_HTML,
+  GOOD_FILES_JSON,
   MemStore,
   PATCH_JSON,
   PLAN_JSON,
@@ -40,19 +40,28 @@ type Responses = Partial<Record<PromptKind, Reply>>
 
 // 实测（2026-12-17）模型会写浏览器存储；ADR-0030 后 localStorage 合法，垫片只垫它——
 // sessionStorage 仍然没有、仍然被构建层检查拦下，修法是机械的：换成 localStorage。
-const STORAGE_HTML = GOOD_HTML.replace(
-  '<script>const x = 1</script>',
-  "<script>const x = JSON.parse(sessionStorage.getItem('k') || '[]')</script>",
+// 产物形态收敛（ADR-0031）：code 回复只收 React 文件清单，违规点放进清单里的 src/App.jsx。
+const STORAGE_FILES_JSON = GOOD_FILES_JSON.replace(
+  "export default function App(){ return <div data-test='app'>",
+  "export default function App(){ const x = JSON.parse(sessionStorage.getItem('k') || '[]'); return <div data-test='app'>",
 )
 const FIX_STORAGE_PATCH = JSON.stringify({
-  patch: [{ find: "JSON.parse(sessionStorage.getItem('k') || '[]')", replace: "JSON.parse('[]')" }],
+  patch: [{ path: 'src/App.jsx', find: "JSON.parse(sessionStorage.getItem('k') || '[]')", replace: "JSON.parse('[]')" }],
 })
 // 带一段可以原样替换的注释：补丁每次都命中，却什么都没修——检查会一直不通过
-const KEEP_HTML = STORAGE_HTML.replace('<body data-test="app">', '<body data-test="app"><!-- keep -->')
+// （替换发生在 JSON 文本里，换行要写成 \\n 才是合法 JSON；标记独占一行，不把后面的代码吞进注释）
+const KEEP_FILES_JSON = STORAGE_FILES_JSON.replace(
+  'export default function App(){ ',
+  'export default function App(){\\n  // keep-marker\\n  ',
+)
 const KEEP_PATCH = JSON.stringify({
   diagnosis: '代码直接读了 sessionStorage，沙箱里没有实现',
-  patch: [{ find: '<!-- keep -->', replace: '<!-- keep -->' }],
+  patch: [{ path: 'src/App.jsx', find: '// keep-marker', replace: '// keep-marker' }],
 })
+
+// GOOD_FILES_JSON 的文件映射与条目数组：落库的 react 产物是序列化清单，内容断言按文件比对
+const GOOD_FILES_ARRAY = (JSON.parse(GOOD_FILES_JSON) as { files: { path: string; content: string }[] }).files
+const GOOD_FILES: Record<string, string> = Object.fromEntries(GOOD_FILES_ARRAY.map((f) => [f.path, f.content]))
 
 async function setup(responses: Responses, opts: { limits?: Record<string, number> } = {}) {
   const store = new MemStore()
@@ -98,7 +107,7 @@ const ALL_PASS = [
 
 describe('流水线：Build 首次成功（八步走到 Version 1）', () => {
   it('卡片顺序、运行状态与产物都正确', async () => {
-    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML })
+    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const settled = tracker.waitNext()
     const done = pipeline.start(projectId)
@@ -134,8 +143,8 @@ describe('流水线：Build 首次成功（八步走到 Version 1）', () => {
     const report = p?.cards.find((c) => c.kind === 'report')
     expect(report && report.kind === 'report' && report.unverified.join(' ')).toContain('o1')
     expect(report && report.kind === 'report' && report.unverified.join(' ')).toContain('窄屏')
-    const html = await store.readArtifact(`v:${p?.versions[0]?.id}`)
-    expect(html).toBe(GOOD_HTML)
+    const raw = await store.readArtifact(`v:${p?.versions[0]?.id}`)
+    expect(JSON.parse(raw ?? '')).toEqual({ kind: 'react', entry: 'src/main.jsx', files: GOOD_FILES })
     // 不变量 8：第 2 步之前没有代码调用——第一次调用是规格，代码调用在规格与计划之后
     expect(gw.calls.length).toBe(3)
     expect(gw.calls[0]?.[0]?.content).toContain('完成标准')
@@ -145,7 +154,7 @@ describe('流水线：Build 首次成功（八步走到 Version 1）', () => {
 
 describe('流水线：Plan 审批', () => {
   it('批准前没有任何要代码的调用；批准后走完', async () => {
-    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_WITH_QUESTION_JSON, plan: PLAN_JSON, code: GOOD_HTML })
+    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_WITH_QUESTION_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'plan', kind: 'first' })
     const settled = tracker.waitNext()
     await pipeline.start(projectId)
@@ -176,7 +185,7 @@ describe('流水线：Plan 审批', () => {
   })
 
   it('跳过问题也给出计划', async () => {
-    const { store, pipeline } = await setup({ spec: SPEC_WITH_QUESTION_JSON, plan: PLAN_JSON, code: GOOD_HTML })
+    const { store, pipeline } = await setup({ spec: SPEC_WITH_QUESTION_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'plan', kind: 'first' })
     await pipeline.start(projectId)
     const p = await store.get(projectId)
@@ -188,7 +197,7 @@ describe('流水线：Plan 审批', () => {
   })
 
   it('拒绝计划：不构建、不进草稿', async () => {
-    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_WITH_QUESTION_JSON, plan: PLAN_JSON, code: GOOD_HTML })
+    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_WITH_QUESTION_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'plan', kind: 'first' })
     const settled = tracker.waitNext()
     await pipeline.start(projectId)
@@ -211,7 +220,7 @@ describe('流水线：Plan 审批', () => {
 
 /** 先走到 Version 1，供跟进消息的用例使用。 */
 async function withVersion(responses: Responses, opts: { limits?: Record<string, number> } = {}) {
-  const setup_ = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML, ...responses }, opts)
+  const setup_ = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON, ...responses }, opts)
   const { projectId } = await startRun(setup_.store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
   const settled = setup_.tracker.waitNext()
   const done = setup_.pipeline.start(projectId)
@@ -255,7 +264,7 @@ describe('流水线：跟进消息（ADR-0014）', () => {
     expect(p?.versions.length).toBe(2)
     expect(p?.versions[1]?.number).toBe(2)
     const html = await store.readArtifact(`v:${p?.versions[1]?.id}`)
-    expect(html).toContain('data-test="filter"')
+    expect(html).toContain("data-test='filter'")
     const changeSpec = [...(p?.cards ?? [])].find((c) => c.kind === 'changeSpec')
     expect(changeSpec).toBeDefined()
     const check = [...(p?.cards ?? [])].reverse().find((c) => c.kind === 'buildCheck')
@@ -293,7 +302,7 @@ describe('流水线：跟进消息（ADR-0014）', () => {
     expect(after?.run).toBeNull()
     expect(after?.versions[1]?.number).toBe(2)
     const html = await store.readArtifact(`v:${after?.versions[1]?.id}`)
-    expect(html).toContain('data-test="filter"')
+    expect(html).toContain("data-test='filter'")
     const planNow = [...(after?.cards ?? [])].reverse().find((c) => c.kind === 'plan')
     expect(planNow && planNow.kind === 'plan' && planNow.status).toBe('approved')
   })
@@ -321,7 +330,7 @@ describe('流水线：构建层检查不通过时自动修复一次（ADR-0021�
   const kinds = (p: { cards: { kind: string; status?: string }[] }) => p.cards.map((c) => `${c.kind}${c.status === 'failed' ? '(failed)' : ''}`)
 
   it('首次生成：检查不通过 → 出"自动修复"卡片 → 再查通过 → Version 1 里是修好的内容', async () => {
-    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: STORAGE_HTML, repair: FIX_STORAGE_PATCH })
+    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: STORAGE_FILES_JSON, repair: FIX_STORAGE_PATCH })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const settled = tracker.waitNext()
     const done = pipeline.start(projectId)
@@ -346,8 +355,8 @@ describe('流水线：构建层检查不通过时自动修复一次（ADR-0021�
   })
 
   it('修复的补丁命中不了：把原因附回去再提醒一次，仍命中不了才进草稿（ADR-0029 补记）', async () => {
-    const noHit = JSON.stringify({ patch: [{ find: '<找不到的一段>', replace: 'x' }] })
-    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: STORAGE_HTML, repair: noHit })
+    const noHit = JSON.stringify({ patch: [{ path: 'src/App.jsx', find: '<找不到的一段>', replace: 'x' }] })
+    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: STORAGE_FILES_JSON, repair: noHit })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const settled = tracker.waitNext()
     await pipeline.start(projectId)
@@ -364,7 +373,7 @@ describe('流水线：构建层检查不通过时自动修复一次（ADR-0021�
   })
 
   it('修完仍不通过：自动继续两轮、共修三次，每次一张卡片写明判断；仍不通过才进草稿（ADR-0029）', async () => {
-    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: KEEP_HTML, repair: KEEP_PATCH }, { limits: { callsFirst: 8 } })
+    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: KEEP_FILES_JSON, repair: KEEP_PATCH }, { limits: { callsFirst: 8 } })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const settled = tracker.waitNext()
     await pipeline.start(projectId)
@@ -381,7 +390,7 @@ describe('流水线：构建层检查不通过时自动修复一次（ADR-0021�
   })
 
   it('关掉自动继续（AUTO_RECOVER_ROUNDS=0）：只修 ADR-0021 的那一次，第二张检查卡片不通过就进草稿', async () => {
-    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: KEEP_HTML, repair: KEEP_PATCH }, { limits: { autoRecoverRounds: 0 } })
+    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: KEEP_FILES_JSON, repair: KEEP_PATCH }, { limits: { autoRecoverRounds: 0 } })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const settled = tracker.waitNext()
     await pipeline.start(projectId)
@@ -393,7 +402,12 @@ describe('流水线：构建层检查不通过时自动修复一次（ADR-0021�
   })
 
   it('修复返回的内容不是补丁：按没修成处理，草稿里仍是原来的未通过项', async () => {
-    const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: STORAGE_HTML, repair: '这不是补丁' })
+    // 修复的输出不可用：附原因再提醒一次（ADR-0029 补记），每次修复调用还要内部重试一次（ADR-0031 收敛后与其它 JSON 同规则）——
+    // 前三步 3 次 + 两次修复调用各重试 = 7 次，给足额度，这条用例验的不是额度
+    const { store, pipeline, tracker } = await setup(
+      { spec: SPEC_JSON, plan: PLAN_JSON, code: STORAGE_FILES_JSON, repair: '这不是补丁' },
+      { limits: { callsFirst: 7 } },
+    )
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const settled = tracker.waitNext()
     await pipeline.start(projectId)
@@ -405,7 +419,7 @@ describe('流水线：构建层检查不通过时自动修复一次（ADR-0021�
 
   it('追加修改：补丁漏了验证项要用的定位名 → 自动修复补上 → Version 2', async () => {
     const patchWithoutFilter = JSON.stringify({
-      patch: [{ find: '<body data-test="app">', replace: '<body data-test="app"><div>筛选</div>' }],
+      patch: [{ path: 'src/App.jsx', find: "return <div data-test='app'>", replace: "return <div data-test='app'><div>筛选</div>" }],
     })
     const { store, pipeline, gw, tracker, projectId } = await withVersion({ editDecide: EDIT_CHANGE_JSON, patch: patchWithoutFilter, repair: FIX_FILTER_PATCH })
     await addRun(store, projectId, { text: '加一个筛选', mode: 'build', kind: 'edit' })
@@ -421,19 +435,22 @@ describe('流水线：构建层检查不通过时自动修复一次（ADR-0021�
     expect(checks?.map((c) => c.status)).toEqual(['done', 'failed', 'done'])
     expect(checks?.[1]?.items.find((i) => i.id === 'selectors')?.detail).toContain('filter')
     const html = await store.readArtifact(`v:${p?.versions[1]?.id}`)
-    expect(html).toContain('data-test="filter"')
+    expect(html).toContain("data-test='filter'")
     expect(gw.callsOf.repair).toBe(1)
   })
 
   it('追加修改：修复只能用补丁，整份重写不接受（不变量 5）', async () => {
     const patchWithoutFilter = JSON.stringify({
-      patch: [{ find: '<body data-test="app">', replace: '<body data-test="app"><div>筛选</div>' }],
+      patch: [{ path: 'src/App.jsx', find: "return <div data-test='app'>", replace: "return <div data-test='app'><div>筛选</div>" }],
     })
     const { store, pipeline, tracker, projectId } = await withVersion(
       {
         editDecide: EDIT_CHANGE_JSON,
         patch: patchWithoutFilter,
-        repair: GOOD_HTML.replace('<div data-test="out">', '<div data-test="filter">筛选</div><div data-test="out">'),
+        repair: GOOD_FILES_JSON.replace(
+          "<span data-test='out'>v</span>",
+          "<div data-test='filter'>筛选</div><span data-test='out'>v</span>",
+        ),
       },
       // 二次提醒要再花一次调用（ADR-0029 补记）：给足额度，这条用例验的是不变量 5，不是额度
       { limits: { callsEdit: 10 } },
@@ -452,7 +469,7 @@ describe('流水线：构建层检查不通过时自动修复一次（ADR-0021�
 
   it('追加修改：调用额度在修复的时候用完 → 草稿照实列出没通过的项，不让"超出上限"一句盖住（ADR-0029）', async () => {
     const patchWithoutFilter = JSON.stringify({
-      patch: [{ find: '<body data-test="app">', replace: '<body data-test="app"><div>筛选</div>' }],
+      patch: [{ path: 'src/App.jsx', find: "return <div data-test='app'>", replace: "return <div data-test='app'><div>筛选</div>" }],
     })
     // 判定、补丁各用一次，额度就到顶：修复那一次调用拿不到额度
     const { store, pipeline, tracker, projectId } = await withVersion(
@@ -478,7 +495,7 @@ describe('流水线：不通过时先判断再恢复（ADR-0029）', () => {
   const identity = (diagnosis: string, verification?: unknown) =>
     JSON.stringify({
       diagnosis,
-      patch: [{ find: '<div data-test="out">v</div>', replace: '<div data-test="out">v</div>' }],
+      patch: [{ path: 'src/App.jsx', find: "<span data-test='out'>v</span>", replace: "<span data-test='out'>v</span>" }],
       ...(verification === undefined ? {} : { verification }),
     })
   const FIRST_FAIL = [
@@ -494,7 +511,7 @@ describe('流水线：不通过时先判断再恢复（ADR-0029）', () => {
     })
 
   it('行为层验证不通过 → 自动恢复 → 再验证通过：没有草稿，Version 1；卡片上写着这一轮的判断', async () => {
-    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML, repair: identity('点击之后没有重新渲染列表') })
+    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON, repair: identity('点击之后没有重新渲染列表') })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const settled = tracker.waitNext()
     const done = pipeline.start(projectId)
@@ -518,11 +535,11 @@ describe('流水线：不通过时先判断再恢复（ADR-0029）', () => {
 
   // 2026-12-18 实测（待办清单）：恢复的输出落不了地时，原来这一轮直接判没修成；现在把原因附回去再提醒一次
   it('恢复的输出落不了地：附原因再提醒一次，第二次补丁命中 → 同一轮内恢复，不进草稿（ADR-0029 补记）', async () => {
-    const noHit = JSON.stringify({ patch: [{ find: '<找不到的一段>', replace: 'x' }] })
+    const noHit = JSON.stringify({ patch: [{ path: 'src/App.jsx', find: '<找不到的一段>', replace: 'x' }] })
     const { store, pipeline, gw, tracker } = await setup({
       spec: SPEC_JSON,
       plan: PLAN_JSON,
-      code: GOOD_HTML,
+      code: GOOD_FILES_JSON,
       repair: (nth: number) => (nth === 0 ? noHit : identity('第二次的补丁就命中了')),
     })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
@@ -548,7 +565,7 @@ describe('流水线：不通过时先判断再恢复（ADR-0029）', () => {
   })
 
   it('两次都不通过：两轮用完进草稿，原因 verification，写最后一次没通过的项', async () => {
-    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML, repair: identity('没修好') })
+    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON, repair: identity('没修好') })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const settled = tracker.waitNext()
     const done = pipeline.start(projectId)
@@ -570,7 +587,7 @@ describe('流水线：不通过时先判断再恢复（ADR-0029）', () => {
 
   // 浏览器端中止（动作 60 秒没返回、沙箱被卸载）时报告带 aborted：页面里已经跑不下去，再让模型改代码也验不了
   it('浏览器端中止验证：不让模型改代码，直接进草稿，原因 verification、写"没有执行完"的项', async () => {
-    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML, repair: identity('不该被调用') })
+    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON, repair: identity('不该被调用') })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const settled = tracker.waitNext()
     const done = pipeline.start(projectId)
@@ -597,7 +614,7 @@ describe('流水线：不通过时先判断再恢复（ADR-0029）', () => {
   })
 
   it('恢复调用进行中点停止：草稿原因是已停止，不再自动继续', async () => {
-    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML, repair: () => ({ hang: true }) })
+    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON, repair: () => ({ hang: true }) })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const settled = tracker.waitNext()
     const done = pipeline.start(projectId)
@@ -615,7 +632,7 @@ describe('流水线：不通过时先判断再恢复（ADR-0029）', () => {
   it('额度在恢复的时候用完：不自动继续，草稿写没通过的验证项与上限', async () => {
     // 规格、计划、代码各一次，再留一次给第一轮恢复：第二轮恢复拿不到额度
     const { store, pipeline, tracker } = await setup(
-      { spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML, repair: identity('没修好') },
+      { spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON, repair: identity('没修好') },
       { limits: { callsFirst: 4 } },
     )
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
@@ -647,10 +664,10 @@ describe('流水线：不通过时先判断再恢复（ADR-0029）', () => {
     }
     const repair = JSON.stringify({
       diagnosis: 'c1 的验证项断言了一个必然存在的元素不出现，是验证项写错了',
-      patch: [{ find: "JSON.parse(sessionStorage.getItem('k') || '[]')", replace: "JSON.parse('[]')" }],
+      patch: [{ path: 'src/App.jsx', find: "JSON.parse(sessionStorage.getItem('k') || '[]')", replace: "JSON.parse('[]')" }],
       verification: revised,
     })
-    const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: STORAGE_HTML, repair })
+    const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: STORAGE_FILES_JSON, repair })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const settled = tracker.waitNext()
     const done = pipeline.start(projectId)
@@ -677,10 +694,10 @@ describe('流水线：不通过时先判断再恢复（ADR-0029）', () => {
     }
     const repair = JSON.stringify({
       diagnosis: '验证项写错了',
-      patch: [{ find: "JSON.parse(sessionStorage.getItem('k') || '[]')", replace: "JSON.parse('[]')" }],
+      patch: [{ path: 'src/App.jsx', find: "JSON.parse(sessionStorage.getItem('k') || '[]')", replace: "JSON.parse('[]')" }],
       verification: tampered,
     })
-    const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: STORAGE_HTML, repair })
+    const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: STORAGE_FILES_JSON, repair })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const settled = tracker.waitNext()
     const done = pipeline.start(projectId)
@@ -695,13 +712,20 @@ describe('流水线：不通过时先判断再恢复（ADR-0029）', () => {
 })
 
 const FIX_FILTER_PATCH = JSON.stringify({
-  patch: [{ find: '<div>筛选</div>', replace: '<div data-test="filter">筛选</div>' }],
+  patch: [{ path: 'src/App.jsx', find: '<div>筛选</div>', replace: "<div data-test='filter'>筛选</div>" }],
 })
 
 describe('流水线：失败进草稿，不覆盖版本（不变量 2）', () => {
   it('构建层检查不通过：原因 buildCheck，版本数不变', async () => {
-    const badHtml = GOOD_HTML.replace('</body>', '<img src="https://example.com/a.png"></body>')
-    const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: badHtml })
+    const badFilesJson = GOOD_FILES_JSON.replace(
+      "<span data-test='out'>v</span>",
+      "<img src='https://example.com/a.png' /><span data-test='out'>v</span>",
+    )
+    // 没配修复回复（回复为空）：修复走完"附原因再提醒一次"（ADR-0029 补记），每次调用还要内部重试一次（ADR-0031 收敛）——给足额度
+    const { store, pipeline, tracker } = await setup(
+      { spec: SPEC_JSON, plan: PLAN_JSON, code: badFilesJson },
+      { limits: { callsFirst: 7 } },
+    )
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const settled = tracker.waitNext()
     await pipeline.start(projectId)
@@ -715,12 +739,12 @@ describe('流水线：失败进草稿，不覆盖版本（不变量 2）', () =>
   })
 
   it('已有版本时修改失败：上一版仍可用，currentVersionId 不变', async () => {
-    const badPatch = JSON.stringify({ patch: [{ find: '<不存在的串>', replace: 'x' }] })
+    const badPatch = JSON.stringify({ patch: [{ path: 'src/App.jsx', find: '<不存在的串>', replace: 'x' }] })
     const { store, pipeline, tracker } = await setup(
       {
         spec: SPEC_JSON,
         plan: PLAN_JSON,
-        code: GOOD_HTML,
+        code: GOOD_FILES_JSON,
         editDecide: EDIT_CHANGE_JSON,
         patch: badPatch,
       },
@@ -748,7 +772,11 @@ describe('流水线：失败进草稿，不覆盖版本（不变量 2）', () =>
   })
 
   it('行为层验证不通过：原因 verification', async () => {
-    const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML })
+    // 没配修复回复（回复为空）：修复走完"附原因再提醒一次"（ADR-0029 补记），每次调用还要内部重试一次（ADR-0031 收敛）——给足额度
+    const { store, pipeline, tracker } = await setup(
+      { spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON },
+      { limits: { callsFirst: 7 } },
+    )
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const settled = tracker.waitNext()
     const done = pipeline.start(projectId)
@@ -763,7 +791,11 @@ describe('流水线：失败进草稿，不覆盖版本（不变量 2）', () =>
   })
 
   it('验收：缺一条完成标准的结果也不通过', async () => {
-    const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML })
+    // 没配修复回复（回复为空）：修复走完"附原因再提醒一次"（ADR-0029 补记），每次调用还要内部重试一次（ADR-0031 收敛）——给足额度
+    const { store, pipeline, tracker } = await setup(
+      { spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON },
+      { limits: { callsFirst: 7 } },
+    )
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const settled = tracker.waitNext()
     const done = pipeline.start(projectId)
@@ -778,7 +810,7 @@ describe('流水线：失败进草稿，不覆盖版本（不变量 2）', () =>
   })
 
   it('调用上限：原因 runLimit，说明超出多少次', async () => {
-    const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML }, { limits: { callsFirst: 2 } })
+    const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON }, { limits: { callsFirst: 2 } })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const settled = tracker.waitNext()
     await pipeline.start(projectId)
@@ -791,7 +823,7 @@ describe('流水线：失败进草稿，不覆盖版本（不变量 2）', () =>
   })
 
   it('时间上限：一开始就超时 → timeout', async () => {
-    const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML })
+    const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first', deadlineInMs: -1 })
     const settled = tracker.waitNext()
     await pipeline.start(projectId)
@@ -801,7 +833,7 @@ describe('流水线：失败进草稿，不覆盖版本（不变量 2）', () =>
   })
 
   it('验证等不到浏览器：等到时间上限 → timeout', async () => {
-    const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML })
+    const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first', deadlineInMs: 200 })
     const settled = tracker.waitNext()
     await pipeline.start(projectId)
@@ -847,7 +879,7 @@ describe('流水线：从草稿继续（ADR-0015）', () => {
   it('带着未通过项从构建步接着走；规格与计划复用，不再调用', async () => {
     // 关掉自动继续：这条用例要的是一份停在验证步的草稿，验的是 ADR-0015 的续做机制；自动继续的路径另有一组用例（ADR-0029）
     const { store, pipeline, gw, tracker } = await setup(
-      { spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML, repair: PATCH_JSON },
+      { spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON, repair: PATCH_JSON },
       { limits: { autoRecoverRounds: 0 } },
     )
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
@@ -888,7 +920,7 @@ describe('流水线：从草稿继续（ADR-0015）', () => {
   it('追加修改停在行为层验证后继续：从构建步开始，修复以草稿里的生成物为底（修改已经打过补丁），不是上一版；通过后是 Version 2', async () => {
     // 实测（2026-12-17）：平台层按草稿停下的那一步（验证）启动运行，构建被跳过，验证拿到的是空的生成物
     const repair = JSON.stringify({
-      patch: [{ find: '<div data-test="filter">筛选</div>', replace: '<div data-test="filter">筛选（点"全部"显示所有）</div>' }],
+      patch: [{ path: 'src/App.jsx', find: "<div data-test='filter'>筛选</div>", replace: "<div data-test='filter'>筛选（点“全部”显示所有）</div>" }],
     })
     // 关掉自动继续：先拿到一份停在验证步的草稿（ADR-0015 的续做机制），自动继续另有用例（ADR-0029）
     const { store, pipeline, projectId, tracker, gw } = await withVersion(
@@ -906,7 +938,7 @@ describe('流水线：从草稿继续（ADR-0015）', () => {
     const draft = p?.drafts.find((d) => d.reason === 'verification')
     expect(draft?.stoppedAtStep).toBe(6)
     const draftHtml = await store.readArtifact(`d:${draft?.id ?? ''}`)
-    expect(draftHtml).toContain('data-test="filter"')
+    expect(draftHtml).toContain("data-test='filter'")
 
     // 平台层从构建步启动（停在验证或验收的草稿也从构建步开始）
     const callsBefore = gw.calls.length
@@ -917,7 +949,7 @@ describe('流水线：从草稿继续（ADR-0015）', () => {
     expect(gw.calls.length).toBe(callsBefore + 1) // 只有修复这一次调用
     const repairUser = gw.calls[callsBefore]?.find((m) => m.role === 'user')?.content ?? ''
     expect(repairUser).toContain('点了筛选，列表没变')
-    expect(repairUser).toContain('data-test="filter"') // 底稿是草稿里的生成物；上一版里没有这个元素
+    expect(repairUser).toContain("data-test='filter'") // 底稿是草稿里的生成物；上一版里没有这个元素
     await submitVerification(store, pipeline, projectId, [{ criterion: 'c3', kind: 'interaction', passed: true }])
     await settled
     await done
@@ -925,7 +957,7 @@ describe('流水线：从草稿继续（ADR-0015）', () => {
     expect(p?.versions).toHaveLength(2)
     expect(p?.versions[1]?.number).toBe(2)
     const html = await store.readArtifact(`v:${p?.versions[1]?.id}`)
-    expect(html).toContain('筛选（点"全部"显示所有）')
+    expect(html).toContain('筛选（点“全部”显示所有）')
     expect(p?.drafts.find((d) => d.id === draft?.id)?.status).toBe('continued')
   })
 })
@@ -933,12 +965,12 @@ describe('流水线：从草稿继续（ADR-0015）', () => {
 describe('流水线：赛马', () => {
   it('两路都通过 → choosing，产物更小的一路标 best，确认后成版本、另一路进 viewOnly 草稿', async () => {
     // 两路都通过验收时，完成标准数必然相同；此时比脚本错误数（同为 0），再比生成物大小
-    const htmlA = GOOD_HTML
-    const htmlB = GOOD_HTML.replace('</html>', '<!-- more --></html>')
+    const filesA = GOOD_FILES_ARRAY
+    const filesB = [...filesA, { path: 'src/extra.js', content: '// more' }]
     const { store, pipeline, tracker } = await setup({
       spec: SPEC_JSON,
       plan: PLAN_JSON,
-      code: (nth) => (nth === 0 ? htmlA : htmlB),
+      code: (nth) => JSON.stringify({ files: nth === 0 ? filesA : filesB }),
     })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'race', kind: 'first' })
     let settled = tracker.waitNext()
@@ -973,8 +1005,8 @@ describe('流水线：赛马', () => {
     const bestLanes = (p?.race?.lanes ?? []).filter((l) => l.best)
     expect(bestLanes).toHaveLength(1) // 产物更小的一路标 best，不会两个都标
     const bestLane = bestLanes[0]
-    const bestHtml = await store.readArtifact(bestLane?.artifactRef ?? '')
-    expect(bestHtml).toBe(htmlA)
+    const bestRaw = await store.readArtifact(bestLane?.artifactRef ?? '')
+    expect((JSON.parse(bestRaw ?? '') as { files: Record<string, string> }).files).toEqual(GOOD_FILES)
     expect(p?.versions).toHaveLength(0) // 确认之前哪一路都不是版本
     await pipeline.selectLane(projectId, bestLane?.id ?? '')
     await pipeline.confirmRace(projectId)
@@ -990,7 +1022,7 @@ describe('流水线：赛马', () => {
   })
 
   it('只有一路通过：选择阶段另一路的草稿可继续，通过的一路标 best；确认后另一路只能看和丢弃（BR-10）', async () => {
-    const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML })
+    const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'race', kind: 'first' })
     const settled = tracker.waitNext()
     await pipeline.start(projectId)
@@ -1060,7 +1092,7 @@ describe('流水线：赛马', () => {
   })
 
   it('两路都没通过：nonePassed，回到工作区', async () => {
-    const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML })
+    const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'race', kind: 'first' })
     let settled = tracker.waitNext()
     await pipeline.start(projectId)
@@ -1113,7 +1145,7 @@ describe('流水线：赛马', () => {
 
 describe('流水线：计划赛马（ADR-0028）', () => {
   it('问答共用 → 两份计划并排（不标 best）→ 选一份升主 → 实施问答选单路 → Version 1', async () => {
-    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_WITH_QUESTION_JSON, plan: PLAN_JSON, code: GOOD_HTML }, { limits: { verifyStepWaitMs: 5_000 } })
+    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_WITH_QUESTION_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON }, { limits: { verifyStepWaitMs: 5_000 } })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'plan-race', kind: 'first' })
     tracker.waitNext()
     await pipeline.start(projectId)
@@ -1166,9 +1198,12 @@ describe('流水线：计划赛马（ADR-0028）', () => {
   })
 
   it('实施问答选两路：以选中计划建赛马，两路从第 4 步起跑，不重新规划', async () => {
-    const htmlA = GOOD_HTML
-    const htmlB = GOOD_HTML.replace('</html>', '<!-- more --></html>')
-    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_WITH_QUESTION_JSON, plan: PLAN_JSON, code: (nth) => (nth === 0 ? htmlA : htmlB) }, { limits: { verifyStepWaitMs: 5_000 } })
+    const filesA = GOOD_FILES_ARRAY
+    const filesB = [...filesA, { path: 'src/extra.js', content: '// more' }]
+    const { store, pipeline, gw, tracker } = await setup(
+      { spec: SPEC_WITH_QUESTION_JSON, plan: PLAN_JSON, code: (nth) => JSON.stringify({ files: nth === 0 ? filesA : filesB }) },
+      { limits: { verifyStepWaitMs: 5_000 } },
+    )
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'plan-race', kind: 'first' })
     const settled = tracker.waitNext()
     await pipeline.start(projectId)
@@ -1221,7 +1256,7 @@ describe('流水线：计划赛马（ADR-0028）', () => {
   })
 
   it('中途停止：两路各留一张停在计划步的草稿', async () => {
-    const { store, pipeline } = await setup({ spec: SPEC_WITH_QUESTION_JSON, plan: { hang: true }, code: GOOD_HTML })
+    const { store, pipeline } = await setup({ spec: SPEC_WITH_QUESTION_JSON, plan: { hang: true }, code: GOOD_FILES_JSON })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'plan-race', kind: 'first' })
     void pipeline.start(projectId)
     await waitFor(async () => (await store.get(projectId))?.run?.waitingFor === 'question')
@@ -1272,7 +1307,7 @@ describe('流水线：编辑赛马（ADR-0028 B6）', () => {
     expect(p?.versions).toHaveLength(2)
     expect(p?.versions[1]?.title).toBe('加筛选') // 版本标题取变更规格的摘要
     const html = await store.readArtifact(`v:${p?.versions[1]?.id}`)
-    expect(html).toContain('data-test="filter"')
+    expect(html).toContain("data-test='filter'")
     expect(p?.drafts.find((d) => d.reason === 'raceUnselected')).toBeDefined()
     // 判定三次：主判定出变更规格一次，两路各出各的补丁再各一次
     expect(gw.callsOf.editDecide).toBe(3)
@@ -1314,7 +1349,7 @@ describe('流水线：编辑赛马（ADR-0028 B6）', () => {
 
 describe('流水线：草稿保留上限（BR-13）', () => {
   it('超出上限时最旧的一份自动丢弃，卡片留一行说明', async () => {
-    const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML }, { limits: { draftsKept: 2 } })
+    const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON }, { limits: { draftsKept: 2 } })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     for (let i = 0; i < 3; i++) {
       const settled = tracker.waitNext()
@@ -1450,7 +1485,9 @@ describe('流水线：模型不可用切演示模式（不变量 6）', () => {
     const second = await store.get(projectId)
     expect(second?.run?.id).not.toBe(firstRunId)
     const html = await store.readArtifact(`r:${second?.run?.id ?? ''}`)
-    expect(html).toContain('data-test="start"')
+    // 产物是 react 清单（ADR-0031）：按文件文本核对，番茄计时器的开始按钮在 App.jsx 里
+    const parsedDraft = JSON.parse(html ?? '') as { files: Record<string, string> }
+    expect(parsedDraft.files['src/App.jsx']).toContain('data-test="start"')
     await pipeline.submitVerification(projectId, {
       runId: second?.run?.id ?? '',
       rendered: true,
@@ -1467,7 +1504,7 @@ describe('流水线：模型不可用切演示模式（不变量 6）', () => {
 
 describe('流水线：守卫', () => {
   it('重复 start 不会开出两个执行体', async () => {
-    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML })
+    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const settled = tracker.waitNext()
     const done = Promise.all([pipeline.start(projectId), pipeline.start(projectId), pipeline.start(projectId)])
@@ -1480,7 +1517,7 @@ describe('流水线：守卫', () => {
   })
 
   it('submitVerification 在没有等待时抛冲突', async () => {
-    const { store, pipeline } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_HTML })
+    const { store, pipeline } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     await expect(pipeline.submitVerification(projectId, { runId: 'nope', rendered: true, errors: [], results: [] })).rejects.toThrow()
     void store

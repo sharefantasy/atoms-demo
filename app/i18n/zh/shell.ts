@@ -86,7 +86,8 @@ export default {
   'shell.restoreBusy': '生成进行中，结束后可恢复。',
   'shell.export': '导出',
   'shell.exportTitle': '导出这一版？',
-  'shell.exportBody': '会把这一版的应用和当前数据打包下载：单文件应用是离线可用的 HTML，React 工程是 npm install 即跑的 zip；数据是此刻的快照。',
+  'shell.exportBodyReact': '会把这一版的 React 工程和当前数据打包下载：zip 解开后 npm install 即跑；数据是此刻的快照。',
+  'shell.exportBodyHtml': '会把这一版的应用和当前数据打包下载：单文件应用是离线可用的 HTML；数据是此刻的快照。',
   'shell.error.restoreBusy': '生成进行中，结束后可恢复。',
 
   // 覆盖层

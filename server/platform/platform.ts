@@ -531,6 +531,7 @@ export function createPlatform(deps: PlatformDeps): Platform {
           artifactRef: `v:${newId}`,
           sizeBytes: raw ? Buffer.byteLength(raw, 'utf8') : src.sizeBytes,
           restoredFrom: src.number,
+          form: src.form,
         })
         proj.currentVersionId = newId
         proj.cards.push({

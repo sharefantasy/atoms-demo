@@ -16,8 +16,17 @@ var __atomsModules = {};
 function __atomsDefine(path, factory) { __atomsModules[path] = { factory: factory, exports: null }; }
 function __atomsResolve(from, name) {
   if (name.charAt(0) !== '.') return name;
-  var parts = (from.split('/').slice(0, -1).concat(name.split('/'))).filter(function (p) { return p !== '' && p !== '.'; });
-  var base = parts.filter(function (p, i) { return p !== '..' || i === 0; }).join('/');
+  // 栈式回退：'..' 弹掉上一段目录，与浏览器 URL/vite 的相对解析一致（2026-12-18 实测：
+  // 旧实现把中段 '..' 直接丢弃，src/components/ 引 '../logic.js' 解析成 src/components/logic.js）
+  var stack = from.split('/').slice(0, -1);
+  var segs = name.split('/');
+  for (var i = 0; i < segs.length; i++) {
+    var s = segs[i];
+    if (s === '' || s === '.') continue;
+    if (s === '..') { stack.pop(); continue; }
+    stack.push(s);
+  }
+  var base = stack.join('/');
   var cands = [base, base + '.jsx', base + '.js', base + '.css'];
   for (var i = 0; i < cands.length; i++) { if (Object.prototype.hasOwnProperty.call(__atomsModules, cands[i])) return cands[i]; }
   return base;

@@ -21,7 +21,7 @@ function resetCounters(name) {
 
 // ---------- 返回的内容 ----------
 
-// 规格与验证项，与下面 counterHtml 一一对应：验证只用 click 与 expect，选择器用 data-test。
+// 规格与验证项与 reactFilesJson 里的计数器一一对应：验证只用 click 与 expect，选择器用 data-test。
 const specJson = JSON.stringify({
   spec: {
     title: '点击计数器',
@@ -74,46 +74,7 @@ const planJson = JSON.stringify({
 })
 
 // 自包含 HTML：以 </html> 结尾；不引用外部资源；没有行注释，避免与"不引用外部资源"的检查纠缠。
-const counterHtml = [
-  '<!DOCTYPE html>',
-  "<html lang='zh'>",
-  '<head>',
-  "<meta charset='UTF-8'>",
-  "<meta name='viewport' content='width=device-width, initial-scale=1'>",
-  '<title>点击计数器</title>',
-  '<style>',
-  ':root{color-scheme:dark}',
-  '*{box-sizing:border-box}',
-  "body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#111318;color:#e8e8ec;font:16px/1.6 system-ui,sans-serif}",
-  'main{text-align:center}',
-  "span[data-test='count']{display:block;font-size:44px;margin-bottom:16px;font-variant-numeric:tabular-nums}",
-  "button[data-test='add']{font:inherit;padding:10px 18px;border:0;border-radius:8px;background:#6366f1;color:#fff;cursor:pointer}",
-  '</style>',
-  '</head>',
-  '<body>',
-  '<main>',
-  "<span data-test='count' id='count'>0</span>",
-  "<button data-test='add' id='add' type='button'>加一</button>",
-  '</main>',
-  '<script>',
-  '(function(){',
-  "'use strict'",
-  "var KEY='count'",
-  'var n=0',
-  'function paint(){document.getElementById("count").textContent=String(n)}',
-  'function store(){if(window.atoms&&window.atoms.set)return window.atoms.set(KEY,JSON.stringify(n));return Promise.resolve()}',
-  'function load(){if(window.atoms&&window.atoms.get)return window.atoms.get(KEY);return Promise.resolve(null)}',
-  'document.getElementById("add").addEventListener("click",function(){n=n+1;paint();store()})',
-  'paint()',
-  'load().then(function(raw){if(raw==null)return;try{var v=JSON.parse(raw);if(typeof v==="number"){n=v;paint()}}catch(e){}})',
-  '})()',
-  '</script>',
-  '</body>',
-  '</html>',
-].join('\n')
-
-// 截断场景用的半份 HTML：没有 </html>，finish_reason 为 length。
-const truncatedHtml = counterHtml.slice(0, 260)
+// 旧的单文件 counterHtml 已随产物形态收敛删除（ADR-0031 补记）：code 一律回 React 文件清单。
 
 const editJson = JSON.stringify({
   kind: 'change',
@@ -217,6 +178,10 @@ const reactPlanJson = JSON.stringify({
   },
 })
 
+// 截断场景用的半份清单：JSON 不完整，finish_reason 为 length——由输出完整的检查如实拦下。
+// 定义在 reactFilesJson 之后（2026-12-18 实测：放在前面是 TDZ，假上游起不来，整套 e2e 全灭）。
+const truncatedManifest = reactFilesJson.slice(0, 300)
+
 // 恢复调用的补丁（带 diagnosis，ADR-0029）：react 场景只加一行注释——真实故障是偶发时序，
 // 加了功能改动的恢复补丁会与 e2e-22 后续的跟进补丁（同一 footer）叠加成两个相同元素。
 const reactRepairJson = JSON.stringify({
@@ -277,9 +242,10 @@ function contentFor(kind) {
     case 'patch':
       return { content: scenario.name === 'react' ? reactPatchJson : patchJson, finish: 'stop' }
     case 'code':
-      return { content: scenario.name === 'react' ? reactFilesJson : counterHtml, finish: 'stop' }
+      // 产物形态只剩 React 文件清单（ADR-0031 收敛补记）：所有剧本的 code 都回清单
+      return { content: reactFilesJson, finish: 'stop' }
     case 'truncated-code':
-      return { content: truncatedHtml, finish: 'length' }
+      return { content: truncatedManifest, finish: 'length' }
     case 'plain-ok':
       return { content: 'ok', finish: 'stop' }
     default:

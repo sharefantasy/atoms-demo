@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createPipeline, type Pipeline } from '../../server/agent/pipeline'
 import { createPlatform } from '../../server/platform/platform'
 import { createStore } from '../../server/platform/store'
-import { EDIT_CHANGE_JSON, EDIT_QUESTION_JSON, GOOD_HTML, PATCH_JSON, PLAN_JSON, SPEC_JSON, fakeGatewayByPrompt, testConfig } from './agent-testkit'
+import { EDIT_CHANGE_JSON, EDIT_QUESTION_JSON, GOOD_FILES_JSON, PATCH_JSON, PLAN_JSON, SPEC_JSON, fakeGatewayByPrompt, testConfig } from './agent-testkit'
 
 const abortableSleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
@@ -39,7 +39,7 @@ describe('平台层 × 流水线：队列的衔接', () => {
     const gateway = fakeGatewayByPrompt({
       spec: SPEC_JSON,
       plan: PLAN_JSON,
-      code: GOOD_HTML,
+      code: GOOD_FILES_JSON,
       editDecide: (nth) => (nth === 0 ? EDIT_CHANGE_JSON : EDIT_QUESTION_JSON),
       patch: PATCH_JSON,
     })

@@ -6,8 +6,8 @@ import { describe, expect, it } from 'vitest'
 import type { VerificationPlan } from '../../shared/types/platform'
 import { examples, matchPatch, matchScenario, scenarios } from '../../server/agent/demo/scenarios'
 import type { Scenario } from '../../server/agent/demo/scenarios'
-import { habitHtml } from '../../server/agent/demo/artifacts/habit'
-import { pomodoroHtml } from '../../server/agent/demo/artifacts/pomodoro'
+import { habitReactFiles } from '../../server/agent/demo/artifacts/habit'
+import { pomodoroReactFiles } from '../../server/agent/demo/artifacts/pomodoro'
 import { todoReactFiles, todoReactRaceFiles } from '../../server/agent/demo/artifacts/todo'
 import { applyArtifactPatches } from '../../server/agent/patch'
 import { parseReactArtifact, reactArtifactBytes, reactFilesText, serializeReactArtifact } from '../../server/agent/artifact-files'
@@ -222,9 +222,16 @@ describe('生成物', () => {
   const allHtml = (): { name: string; html: string }[] => [
     { name: 'todo', html: artifactString(todoReactFiles, true) },
     { name: 'todo.race', html: artifactString(todoReactRaceFiles, true) },
-    { name: 'pomodoro', html: pomodoroHtml },
-    { name: 'habit', html: habitHtml },
+    { name: 'pomodoro', html: artifactString(pomodoroReactFiles, true) },
+    { name: 'habit', html: artifactString(habitReactFiles, true) },
   ]
+
+  it('三条场景都是 React 多文件工程（ADR-0031，单文件形态已下线）', () => {
+    for (const s of scenarios) {
+      expect(s.react, s.id).toBe(true)
+      expect(parseReactArtifact(serializeReactArtifact(s.files)), s.id).not.toBeNull()
+    }
+  })
 
   it('通过构建层检查', () => {
     for (const { name, html } of allHtml()) checkArtifact(html)
@@ -268,8 +275,8 @@ describe('生成物', () => {
       text.includes(`data-test='${name}'`) || text.includes(`data-test=\"${name}\"`) || text.includes(`'data-test','${name}'`)
     const wanted: Record<string, { text: string; names: string[] }> = {
       todo: { text: reactFilesText(todoReactFiles), names: ['input', 'add', 'task', 'toggle', 'delete', 'clear-samples'] },
-      pomodoro: { text: pomodoroHtml, names: ['time', 'status', 'start', 'pause', 'reset', 'complete', 'count', 'clear-samples'] },
-      habit: { text: habitHtml, names: ['input', 'add', 'habit', 'check', 'streak', 'clear-samples'] },
+      pomodoro: { text: reactFilesText(pomodoroReactFiles), names: ['time', 'status', 'start', 'pause', 'reset', 'complete', 'count', 'clear-samples'] },
+      habit: { text: reactFilesText(habitReactFiles), names: ['input', 'add', 'habit', 'check', 'streak', 'clear-samples'] },
     }
     for (const key of Object.keys(wanted)) {
       const { text, names } = wanted[key]!
@@ -312,12 +319,12 @@ describe('补丁', () => {
     expect(artifactText(patchedTodo)).toContain('data-test="filter-active"')
     expect(artifactText(patchedTodo)).toContain('data-test="filter-done"')
 
-    const patchedPomodoro = appliedHtml(pomodoroHtml, scenarios[1]!.patches[0]!.patch)
-    expect(patchedPomodoro).toContain("data-test='duration-15'")
-    expect(patchedPomodoro).toContain("data-test='duration-25'")
-    expect(patchedPomodoro).toContain("data-test='duration-5'")
+    const patchedPomodoro = appliedHtml(artifactString(pomodoroReactFiles, true), scenarios[1]!.patches[0]!.patch)
+    expect(artifactText(patchedPomodoro)).toContain('data-test="duration-15"')
+    expect(artifactText(patchedPomodoro)).toContain('data-test="duration-25"')
+    expect(artifactText(patchedPomodoro)).toContain('data-test="duration-5"')
 
-    const patchedHabit = appliedHtml(habitHtml, scenarios[2]!.patches[0]!.patch)
-    expect(patchedHabit).toContain("data-test='week-rate'")
+    const patchedHabit = appliedHtml(artifactString(habitReactFiles, true), scenarios[2]!.patches[0]!.patch)
+    expect(artifactText(patchedHabit)).toContain('data-test="week-rate"')
   })
 })

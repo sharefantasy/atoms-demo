@@ -478,8 +478,9 @@ const modeLabel = computed(() => (project.value ? t(MODE_LABEL[project.value.mod
       </template>
     </UModal>
 
-    <!-- 导出：确认后下载自包含单文件（export PRD §2.2） -->
-    <UModal v-model:open="exportOpen" :title="t('shell.exportTitle')" :description="t('shell.exportBody')">
+    <!-- 导出：确认后下载。React 版本是 vite 工程 zip；旧单文件版本仍是自包含 HTML（ADR-0031 收敛补记：只读兼容） -->
+    <UModal v-model:open="exportOpen" :title="t('shell.exportTitle')"
+      :description="exportTarget?.form === 'react' ? t('shell.exportBodyReact') : t('shell.exportBodyHtml')">
       <template #footer>
         <div class="flex justify-end gap-2">
           <UButton variant="outline" color="neutral" size="lg" :label="t('overlay.cancel')" class="max-lg:min-h-11" @click="exportOpen = false" />

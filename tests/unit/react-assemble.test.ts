@@ -94,6 +94,53 @@ describe('react 装配器（react-assemble）', () => {
     expect(app).not.toContain('</script>\n});')
   })
 
+  it('子目录用 ../ 回退到父目录（栈式解析）：跨层引入解析到真实文件', () => {
+    // 2026-12-18 实测（2048 案例）：src/components/Board.jsx 引 '../logic.js'，src/logic.js 存在，
+    // 旧解析把中段 .. 丢弃而不是回退目录，报"找不到模块"，应用在模块加载时崩掉。
+    const files: Record<string, string> = {
+      'index.html': FILES['index.html']!,
+      'src/main.jsx': `import React from 'react';
+import { createRoot } from 'react-dom/client';
+import Board from './components/Board.jsx';
+
+createRoot(document.getElementById('root')).render(<Board />);`,
+      'src/components/Board.jsx': `import React from 'react';
+import { SIZE } from '../logic.js';
+
+export default function Board() {
+  return <div data-test="board">{SIZE}</div>;
+}`,
+      'src/logic.js': 'export const SIZE = 4;',
+    }
+    const res = assembleReactHtml({ kind: 'react', entry: 'src/main.jsx', files })
+    expect(res.errors).toEqual([])
+    const start = res.html.indexOf('var __atomsModules')
+    const end = res.html.indexOf('</script>', start)
+    const appScript = res.html.slice(start, end)
+    const rendered: unknown[] = []
+    const ReactFake = {
+      createElement: (tag: unknown, props: Record<string, unknown>, ...children: unknown[]) => ({ tag, props, children }),
+    }
+    const renderEl = (el: unknown): unknown => {
+      if (typeof el === 'object' && el !== null && 'tag' in (el as Record<string, unknown>)) {
+        const node = el as { tag: unknown; children: unknown[] }
+        if (typeof node.tag === 'function') return renderEl(node.tag({}))
+        return el
+      }
+      return el
+    }
+    const win = {
+      React: ReactFake,
+      ReactDOM: { createRoot: () => ({ render: (el: unknown) => rendered.push(renderEl(el)) }) },
+      document: { getElementById: () => ({}) },
+    } as unknown as Record<string, unknown>
+    const fn = new Function('window', 'document', appScript)
+    expect(() => fn(win, win['document'])).not.toThrow()
+    const el = rendered[0] as { tag: string; props: Record<string, unknown>; children: unknown[] }
+    expect(el.props['data-test']).toBe('board')
+    expect(el.children[0]).toBe(4)
+  })
+
   it('装配产物里的应用代码可执行：注册表 + React 在 node 里跑到渲染（RA-1 的行为面）', async () => {
     const res = assembleReactHtml({ kind: 'react', entry: 'src/main.jsx', files: FILES })
     // 取出应用脚本（注册表 + 入口），配假的 window/document/React，验证模块系统与 JSX 产物真的能跑

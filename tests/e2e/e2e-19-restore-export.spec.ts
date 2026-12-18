@@ -1,5 +1,6 @@
 // e2e-19 版本恢复与导出（version-restore / export PRD §3 的界面路径，VR-2 / EX-2 / EX-4）：
-// 预置示例带 Version 1 与 2、当前是 2——恢复 1 得到追加的 Version 3，导出 1 得到自包含文件。
+// 预置示例带 Version 1 与 2、当前是 2——恢复 1 得到追加的 Version 3，导出 1 得到 vite 工程 zip。
+// 演示产物已是 React 多文件工程（ADR-0031 补记：演示场景全部 React），导出形态随之是 zip 而不是单文件 HTML。
 import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 import { getProject, openWorkspace, presetCard, previewFrame, waitServerReady } from './helpers'
@@ -22,7 +23,7 @@ test('导出与恢复：导出落文件并留通知；恢复追加 Version 3、�
   await expect(frame.locator('[data-test=duration-15]')).toBeVisible({ timeout: 30_000 })
   const id = (await page.url()).match(/\/p\/([^/?#]+)/)![1]!
 
-  // ---- 导出 Version 1：确认 → 下载 → 文件里是原始生成物加桥，不是 Version 2 的内容 ----
+  // ---- 导出 Version 1：确认 → 下载 → zip 里是 vite 工程与 Version 1 的文件，不是 Version 2 的内容 ----
   await page.getByRole('button', { name: '版本' }).click()
   const v1Export = versionRow(page, 1).getByRole('button', { name: '导出' })
   await expect(v1Export).toBeVisible({ timeout: 15_000 })
@@ -30,17 +31,26 @@ test('导出与恢复：导出落文件并留通知；恢复追加 Version 3、�
   await v1Export.focus()
   await page.keyboard.press('Enter')
   await expect(page.getByRole('dialog').getByText('导出这一版？')).toBeVisible()
-  await expect(page.getByRole('dialog').getByText(/打包下载/)).toBeVisible()
+  // 确认框按版本形态说话：React 版本只说 zip（不含单文件 HTML 的说法）
+  await expect(page.getByRole('dialog').getByText(/npm install/)).toBeVisible()
+  await expect(page.getByRole('dialog').getByText(/离线可用的 HTML/)).toHaveCount(0)
   const downloadPromise = page.waitForEvent('download')
   await page.getByRole('dialog').getByRole('button', { name: '导出', exact: true }).click()
   const download = await downloadPromise
 
-  // 项目名是中文，净化后文件名兜底 project；版本号跟在被导出的那一版
-  expect(download.suggestedFilename()).toMatch(/version-1\.html$/)
-  const html = readFileSync((await download.path())!, 'utf8')
-  expect(html).toContain('<html')
-  expect(html).toContain('window.atoms=') // 自包含：数据桥已注入
-  expect(html).not.toContain('duration-15') // 是 Version 1 的原始生成物，不是当前版
+  // 项目名是中文，净化后文件名兜底 project；版本号跟在被导出的那一版；形态是 vite 工程 zip
+  expect(download.suggestedFilename()).toMatch(/version-1\.zip$/)
+  const bytes = readFileSync((await download.path())!)
+  expect(bytes[0]).toBe(0x50)
+  expect(bytes[1]).toBe(0x4b)
+  const text = bytes.toString('latin1')
+  expect(text).toContain('package.json')
+  expect(text).toContain('src/main.jsx')
+  expect(text).toContain('vite.config.js')
+  expect(text).not.toContain('duration-15') // 是 Version 1 的原始生成物，不是当前版
+  // 版本的形态标记：预置示例的版本由 React 清单盖戳
+  const project0 = await getProject(request, id)
+  expect(project0.versions[0]?.form).toBe('react')
 
   // 导出留痕：过程区出现通知（EX-4）
   await expect(page.getByText('已导出 Version 1（含当前数据快照）。')).toBeVisible({ timeout: 20_000 })
