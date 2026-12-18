@@ -15,7 +15,7 @@ const upstream = 'http://127.0.0.1:3399'
 const prodServer = (name, port, extraEnv) => ({
   // 生产产物不带 .env 读取开关以外的本地配置：ATOMS_ENV_FILE 留空，模型与上限只认这里给的环境
   command:
-    `rm -rf ${root}/test-results/prod-data-${name} && ATOMS_ENV_FILE= ATOMS_DATA_DIR=${root}/test-results/prod-data-${name} ` +
+    `rm -rf ${root}/test-results/prod-data-${name} && ATOMS_ENV_FILE= VERIFY_RUNNER=off ATOMS_DATA_DIR=${root}/test-results/prod-data-${name} ` +
     `PORT=${port} ${extraEnv} node ${root}/.output/server/index.mjs`,
   url: `${baseURLs[name]}/api/model-status`,
   reuseExistingServer: false,

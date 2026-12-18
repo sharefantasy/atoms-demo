@@ -180,13 +180,14 @@ export const RUNTIME_SOURCE = `(function () {
   var EXPECT_WAIT_MS = 5000;
   function waitExpect(step) {
     return new Promise(function (resolve, reject) {
-      var waited = 0;
+      // 截止按墙钟不按跳数：后台标签页里计时器被节流到约一秒一跳，按跳数计数会把
+      // 5 秒的等待实际拖到约 50 秒（2026-12-18 实测：2048 案例的"验证动作 60 秒内没有返回结果"假阴性）
+      var deadline = Date.now() + EXPECT_WAIT_MS;
       function tick() {
         var problem = null;
         try { problem = checkExpect(step); } catch (err) { problem = err && err.message ? err.message : String(err); }
         if (!problem) { resolve(null); return; }
-        if (waited >= EXPECT_WAIT_MS) { reject(new Error(problem)); return; }
-        waited += 100;
+        if (Date.now() >= deadline) { reject(new Error(problem)); return; }
         setTimeout(tick, 100);
       }
       tick();
@@ -209,13 +210,13 @@ export const RUNTIME_SOURCE = `(function () {
   var ELEMENT_WAIT_MS = 3000;
   function waitForElement(selector) {
     return new Promise(function (resolve, reject) {
-      var waited = 0;
+      // 同 waitExpect：墙钟截止，不随计时器节流放大
+      var deadline = Date.now() + ELEMENT_WAIT_MS;
       function tick() {
         var el = null;
         try { el = document.querySelector(selector); } catch (err) { reject(new Error('选择器无效 ' + selector)); return; }
         if (el) { resolve(el); return; }
-        if (waited >= ELEMENT_WAIT_MS) { reject(new Error('找不到元素 ' + selector)); return; }
-        waited += 100;
+        if (Date.now() >= deadline) { reject(new Error('找不到元素 ' + selector)); return; }
         setTimeout(tick, 100);
       }
       tick();

@@ -48,16 +48,17 @@ const criterionCheckSchema = z.object({
 
 export const verificationPlanSchema = z.object({ checks: z.array(criterionCheckSchema) })
 
-/** 收集此刻需要验证的目标；验证项校验不过的目标直接跳过（不合格的计划不做执行）。 */
+/** 收集此刻需要验证的目标；验证项校验不过的目标直接跳过（不合格的计划不做执行）。
+ *  verifyHost=server 的目标已由服务端无头沙箱接管（ADR-0032），浏览器端不再重复执行。 */
 export function collectVerifyTargets(project: Project): VerifyTarget[] {
   const targets: VerifyTarget[] = []
   const run = project.run
-  if (run && run.status === 'waiting' && run.waitingFor === 'verification' && run.artifactRef && run.verificationPlan) {
+  if (run && run.status === 'waiting' && run.waitingFor === 'verification' && run.artifactRef && run.verificationPlan && run.verifyHost !== 'server') {
     const parsed = verificationPlanSchema.safeParse(run.verificationPlan)
     if (parsed.success) targets.push({ id: run.id, artifactRef: run.artifactRef, plan: parsed.data, attempt: run.verifyAttempt })
   }
   for (const lane of project.race?.lanes ?? []) {
-    if (lane.status === 'waiting' && lane.artifactRef && lane.verificationPlan) {
+    if (lane.status === 'waiting' && lane.artifactRef && lane.verificationPlan && lane.verifyHost !== 'server') {
       const parsed = verificationPlanSchema.safeParse(lane.verificationPlan)
       if (parsed.success) targets.push({ id: lane.id, artifactRef: lane.artifactRef, plan: parsed.data })
     }

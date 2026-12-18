@@ -52,6 +52,8 @@ export interface Config {
   teamDeliberation: boolean
   /** 研讨等模型时，把模型的思考流实时写在正在发言的那张卡片上（不增加调用）。 */
   deliberationLiveThought: boolean
+  /** 行为层验证的服务端无头沙箱（ADR-0032）：auto=找到浏览器二进制即启用；off=强制走浏览器降级通道。 */
+  verify: { runner: 'auto' | 'off'; browserPath: string; runTimeoutMs: number; pageTimeoutMs: number }
 }
 
 function str(env: Record<string, string | undefined>, key: string, fallback: string): string {
@@ -161,5 +163,11 @@ export function loadConfig(source: Record<string, string | undefined> = process.
     presetsEnabled: bool(env, 'PRESETS_ENABLED', true),
     teamDeliberation: bool(env, 'TEAM_DELIBERATION', true),
     deliberationLiveThought: bool(env, 'DELIBERATION_LIVE_THOUGHT', true),
+    verify: {
+      runner: str(env, 'VERIFY_RUNNER', 'auto').toLowerCase() === 'off' ? 'off' : 'auto',
+      browserPath: str(env, 'VERIFY_BROWSER_PATH', ''),
+      runTimeoutMs: num(env, 'LIMIT_VERIFY_RUN_TIMEOUT_MS', 60000),
+      pageTimeoutMs: num(env, 'LIMIT_VERIFY_PAGE_TIMEOUT_MS', 15000),
+    },
   }
 }

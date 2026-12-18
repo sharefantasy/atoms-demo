@@ -73,6 +73,7 @@ export default {
   'stream.check.title': 'Build checks',
   'stream.verify.title': 'Behaviour checks',
   'stream.verify.failed': 'Failed',
+  'stream.verify.hostServer': 'Server sandbox',
   'stream.activity.detail': 'Detail',
   'stream.answer.note': 'This is an answer. Nothing was built and no version was created.',
 

@@ -1596,3 +1596,86 @@ describe('流水线：react 多文件工程（ADR-0031）', () => {
     expect(parsed.files['src/main.jsx']).toContain("createRoot")
   })
 })
+
+describe('流水线：服务端无头验证沙箱（ADR-0032）', () => {
+  function fakeVerifyRunner(
+    behavior: (target: { projectId: string; runId: string; artifactRef: string }) => Promise<VerificationReport>,
+  ) {
+    const calls: { projectId: string; runId: string; artifactRef: string; criteria: string[] }[] = []
+    const runner: import('../../server/verify/runner').VerifyRunner = {
+      available: () => true,
+      execute: async (t) => {
+        calls.push({ projectId: t.projectId, runId: t.runId, artifactRef: t.artifactRef, criteria: t.plan.checks.map((c) => c.criterion) })
+        return behavior(t)
+      },
+      dispose: async () => undefined,
+    }
+    return { runner, calls }
+  }
+
+  async function setupWithRunner(responses: Responses, runner: import('../../server/verify/runner').VerifyRunner | undefined) {
+    const store = new MemStore()
+    const tracker = settleTracker()
+    const gw = fakeGatewayByPrompt(responses)
+    const pipeline = createPipeline({
+      store,
+      config: testConfig(),
+      gateway: gw,
+      onSettled: tracker.onSettled,
+      sleep: abortableSleep,
+      verifyRunner: runner,
+    })
+    return { store, pipeline, gw, tracker }
+  }
+
+  it('runner 可用：进程内执行并出报告，不进浏览器等待；卡片标注 server、宿主标记留在运行上', async () => {
+    const { runner, calls } = fakeVerifyRunner(async (t) => ({
+      runId: t.runId,
+      rendered: true,
+      errors: [],
+      results: [
+        { criterion: 'c1', kind: 'interaction', passed: true, error: '' },
+        { criterion: 'c2', kind: 'persistence', passed: true, error: '' },
+      ],
+      host: 'server',
+    }))
+    const { store, pipeline, tracker } = await setupWithRunner({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON }, runner)
+    const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
+    const settled = tracker.waitNext()
+    const done = pipeline.start(projectId)
+    await settled
+    await done
+
+    const p = await store.get(projectId)
+    expect(p?.versions).toHaveLength(1)
+    expect(p?.run).toBeNull()
+    // 收到的是这一轮运行与它的验证计划，产物指向本轮运行
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.projectId).toBe(projectId)
+    expect(calls[0]?.criteria).toEqual(['c1', 'c2'])
+    expect(calls[0]?.artifactRef).toBe(`r:${calls[0]?.runId}`)
+    const card = p?.cards.find((c) => c.kind === 'verification')
+    expect(card && card.kind === 'verification' && card.host).toBe('server')
+  })
+
+  it('runner 抛错：清宿主标记退回浏览器通道，人工交回结果照常收敛出版本', async () => {
+    const { runner, calls } = fakeVerifyRunner(async () => {
+      throw new Error('浏览器启动失败')
+    })
+    const { store, pipeline, tracker } = await setupWithRunner({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON }, runner)
+    const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
+    const settled = tracker.waitNext()
+    const done = pipeline.start(projectId)
+    await waitFor(async () => (await store.get(projectId))?.run?.waitingFor === 'verification')
+    // 退回后宿主标记不再是 server：浏览器端可以接手
+    expect((await store.get(projectId))?.run?.verifyHost).toBe('client')
+    await submitVerification(store, pipeline, projectId, ALL_PASS)
+    await settled
+    await done
+    expect(calls).toHaveLength(1)
+    const p = await store.get(projectId)
+    expect(p?.versions).toHaveLength(1)
+    const card = p?.cards.find((c) => c.kind === 'verification')
+    expect(card && card.kind === 'verification' && card.host).toBe('client')
+  })
+})

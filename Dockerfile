@@ -18,8 +18,13 @@ ENV NODE_ENV=production \
     ATOMS_DATA_DIR=/data \
     ATOMS_ENV_FILE= \
     ATOMS_BASE_PATH=${ATOMS_BASE_PATH} \
-    PORT=3000
+    PORT=3000 \
+    VERIFY_BROWSER_PATH=/usr/bin/chromium
 WORKDIR /app
+# 行为层验证的无头沙箱（ADR-0032）：发行版的 Chromium 与必需系统库（--no-install-recommends 不带图形栈），
+# 验证经内存路由执行，无监听端口、无出网面；镜像里没有浏览器时服务照常起，验证走浏览器降级通道
+RUN apt-get update && apt-get install -y --no-install-recommends chromium \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=build --chown=node:node /build/.output ./.output
 RUN mkdir -p /data && chown node:node /data
 USER node

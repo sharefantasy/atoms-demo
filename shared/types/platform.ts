@@ -125,6 +125,8 @@ export interface VerificationCard extends CardBase {
   items: CheckItem[]
   /** 每条完成标准对应的验证结果。 */
   criteria: { text: string; passed: boolean; error: string }[]
+  /** 执行宿主（ADR-0032）：server=服务端无头沙箱，client/缺省=用户浏览器。 */
+  host?: 'server' | 'client'
 }
 
 export interface VersionCard extends CardBase {
@@ -332,6 +334,8 @@ export interface RunState {
   verificationPlan: VerificationPlan | null
   /** 这一次运行里第几次等待验证：自动恢复之后会重新验证，浏览器靠它区分做过的目标（ADR-0029）。 */
   verifyAttempt?: number
+  /** 验证执行宿主（ADR-0032）：server 时浏览器端不再接手，由服务端无头沙箱执行。 */
+  verifyHost?: 'server' | 'client'
 }
 
 export interface LaneState {
@@ -351,6 +355,8 @@ export interface LaneState {
   title: string
   artifactRef: string | null
   verificationPlan: VerificationPlan | null
+  /** 验证执行宿主（ADR-0032）：server 时浏览器端不再接手。 */
+  verifyHost?: 'server' | 'client'
   /** 通过后先留着，人选定才进版本库；没通过则进草稿区。 */
   report: ReportData | null
   draftId: string | null
@@ -449,6 +455,8 @@ export interface VerificationReport {
   results: VerificationResult[]
   /** 浏览器端中止了（沙箱不可用、动作超时）：没执行到的验证项逐条写明原因；服务端照此进草稿，不自动恢复（ADR-0029）。 */
   aborted?: boolean
+  /** 执行宿主（ADR-0032）：server=服务端无头沙箱，client/缺省=用户浏览器降级通道。 */
+  host?: 'server' | 'client'
 }
 
 /** 事件流推给浏览器的一次变化：项目本身（不含卡片）或若干张卡片的新版本。 */

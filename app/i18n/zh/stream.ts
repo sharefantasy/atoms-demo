@@ -73,6 +73,7 @@ export default {
   'stream.check.title': '构建层检查',
   'stream.verify.title': '行为层验证',
   'stream.verify.failed': '未通过',
+  'stream.verify.hostServer': '服务端沙箱',
   'stream.activity.detail': '细节',
   'stream.answer.note': '这是一条回答。没有构建，也没有产生版本。',
 

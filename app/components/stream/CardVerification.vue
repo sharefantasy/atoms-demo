@@ -41,6 +41,7 @@ function criterionRow(passed: boolean) {
     <div class="mb-2 flex items-center gap-2">
       <span class="text-xs text-muted">{{ t('stream.role.platform') }}</span>
       <UBadge class="rounded-2xl" v-if="card.source === 'demo'" variant="outline" color="warning" size="md">{{ t('stream.badge.demo') }}</UBadge>
+      <UBadge class="rounded-2xl" v-if="card.host === 'server'" variant="outline" color="primary" size="md">{{ t('stream.verify.hostServer') }}</UBadge>
       <span class="ml-auto inline-flex items-center gap-1 text-xs font-medium" :class="overall.cls">
         <UIcon :key="overall.label" :name="overall.icon" class="xfade size-3.5 shrink-0" :class="overall.icon === 'i-lucide-loader-circle' ? 'animate-spin motion-reduce:animate-none' : ''" />{{ overall.label }}
       </span>

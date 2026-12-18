@@ -47,12 +47,15 @@ import { labels } from './labels'
 import { applyArtifactPatches, type PatchEntry } from './patch'
 import { seedPresets as seedPresetsInto } from './presets'
 import { revisedVerificationPlan } from './verification-revision'
+import type { VerifyRunner } from '../verify/runner'
 
 export interface PipelineDeps {
   store: Store
   config: Config
   gateway: ModelGateway
   onSettled: (projectId: string) => Promise<void> | void
+  /** 服务端无头验证沙箱（ADR-0032）：可用则第 6 步进程内执行；缺省走浏览器降级通道。 */
+  verifyRunner?: VerifyRunner
   now?: () => number
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>
   random?: () => number
@@ -1474,7 +1477,45 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
     })
   }
 
+  /**
+   * 行为层验证的取回：服务端无头沙箱优先（ADR-0032）——runner 可用就先标记宿主（浏览器端看到即退避），
+   * 在进程内执行同一份验证计划；runner 失败则清掉标记，退回浏览器降级通道，剩余时间照常计时。
+   */
   function waitForVerification(ctx: RunContext, key: string): Promise<VerificationReport> {
+    if (deps.verifyRunner?.available()) return runServerVerification(ctx, key)
+    return waitForBrowserVerification(ctx, key)
+  }
+
+  async function setVerifyHost(ctx: RunContext, host: 'server' | 'client'): Promise<void> {
+    await store.update(ctx.projectId, (p) => {
+      if (ctx.laneId) {
+        const lane = p.race?.lanes.find((l) => l.id === ctx.laneId)
+        if (lane) lane.verifyHost = host
+      } else if (p.run?.id === ctx.runId) {
+        p.run.verifyHost = host
+      }
+      return null
+    })
+  }
+
+  async function runServerVerification(ctx: RunContext, key: string): Promise<VerificationReport> {
+    const runner = deps.verifyRunner
+    if (!runner) return waitForBrowserVerification(ctx, key)
+    await setVerifyHost(ctx, 'server')
+    try {
+      return await runner.execute(
+        { projectId: ctx.projectId, runId: key, artifactRef: `r:${ctx.runId}`, plan: ctx.verification ?? { checks: [] } },
+        ctx.signal,
+      )
+    } catch (err) {
+      if (ctx.signal.aborted) throw err
+      await setVerifyHost(ctx, 'client')
+      console.warn('[verify-runner] 服务端执行失败，退回浏览器通道：', err instanceof Error ? err.message : err)
+      return waitForBrowserVerification(ctx, key)
+    }
+  }
+
+  function waitForBrowserVerification(ctx: RunContext, key: string): Promise<VerificationReport> {
     const early = earlyReports.get(key)
     if (early) {
       earlyReports.delete(key)
@@ -2385,6 +2426,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
         status: ok ? 'done' : 'failed',
         items,
         criteria,
+        host: report.host ?? 'client',
       })
     }
     if (!ok) {
