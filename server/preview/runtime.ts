@@ -277,7 +277,12 @@ export const RUNTIME_SOURCE = `(function () {
     return fail('未知的步骤类型 ' + String(type));
   }
 
-  function breath() { return new Promise(function (resolve) { setTimeout(resolve, 0); }); }
+  // 动作与动作之间给界面留出提交时间：React 这类框架把状态更新排进任务队列，背靠背执行时
+  // 下一步的点击可能读到上一步输入提交前的旧闭包（2026-12-18 实测：三连"输入+添加"只落地
+  // 一条，持久化验证项因此误报不通过）。50 毫秒够一次普通提交；后台标签页里计时器被节流到
+  // 约一秒，十来步的动作也远在 60 秒的动作上限之内。
+  var STEP_SETTLE_MS = 50;
+  function breath() { return new Promise(function (resolve) { setTimeout(resolve, STEP_SETTLE_MS); }); }
 
   // 按顺序执行一组动作；任何一步失败立即停止。回复后清空这一轮累计的脚本报错。
   async function runAll(id, steps) {

@@ -87,6 +87,8 @@ interface EnvInit {
   querySelector?: (selector: string) => unknown
   /** localStorage 垫片的启动快照（__ATOMS_DATA__，ADR-0030） */
   snapshot?: Record<string, string>
+  /** 额外放进沙箱的全局（比如假的 HTMLInputElement） */
+  globals?: Record<string, unknown>
 }
 
 interface FakeAtoms {
@@ -132,6 +134,7 @@ function makeEnv(init: EnvInit = {}) {
     setTimeout: globalThis.setTimeout,
     clearTimeout: globalThis.clearTimeout,
     console,
+    ...init.globals,
   }
   vm.createContext(sandbox)
   let body = scriptBodyOf(init.mode, init.snapshot)
@@ -244,11 +247,79 @@ describe('RUNTIME_SOURCE（vm 里的假环境）', () => {
     expect(RUNTIME_SOURCE).toContain('var ELEMENT_WAIT_MS = 3000;')
   })
 
+  // 2026-12-18 实测（本机部署的 React 待办重放）：验证步骤背靠背执行，三连"输入+添加"只落地
+  // 一条——type 触发的 onChange 只把状态排进队列，框架的提交晚一拍；紧接着的 click 读到的是
+  // 提交前的旧闭包（空文本），添加被吞，持久化验证项因此误报"刷新后不在"。
+  it('type 之后等界面的提交再执行下一步：受控输入晚一拍更新状态时，紧跟着的 click 仍读到新值', async () => {
+    class FakeInput {
+      _v = ''
+      dispatchEvent(ev: { type: string }) {
+        if (ev.type === 'input') {
+          const typed = this._v
+          // 框架的提交：10 毫秒后才把闭包状态与显示值更新成刚输入的内容
+          setTimeout(() => {
+            committedText = typed
+            input._v = typed
+          }, 10)
+        }
+        return true
+      }
+    }
+    Object.defineProperty(FakeInput.prototype, 'value', {
+      get() {
+        return this._v
+      },
+      set(v: string) {
+        this._v = v
+      },
+    })
+    let committedText = ''
+    const items: { textContent: string }[] = []
+    const input = new FakeInput()
+    const button = {
+      // 生成物常见写法：点击处理函数读的是闭包里的状态，不是输入框的当前值
+      click() {
+        const t = committedText.trim()
+        if (!t) return
+        items.push({ textContent: t })
+        committedText = ''
+        setTimeout(() => {
+          input._v = ''
+        }, 10)
+      },
+    }
+    const env = makeEnv({
+      elements: items,
+      querySelector: (selector) =>
+        selector.includes('new-todo-input') ? input : selector.includes('add-todo-button') ? button : null,
+      globals: { HTMLInputElement: FakeInput },
+      expectWaitMs: 200,
+    })
+    env.dispatch({
+      atoms: 'run',
+      id: 11,
+      steps: [
+        { type: 'type', selector: '[data-test=new-todo-input]', value: '任务A' },
+        { type: 'click', selector: '[data-test=add-todo-button]' },
+        { type: 'type', selector: '[data-test=new-todo-input]', value: '任务B' },
+        { type: 'click', selector: '[data-test=add-todo-button]' },
+        { type: 'type', selector: '[data-test=new-todo-input]', value: '任务C' },
+        { type: 'click', selector: '[data-test=add-todo-button]' },
+        { type: 'expect', selector: '[data-test=todo-item]', count: 3 },
+      ],
+    })
+    await new Promise((resolve) => setTimeout(resolve, 700))
+    const result = findSent(env, 'result')
+    expect(result).toMatchObject({ atoms: 'result', id: 11, ok: true })
+    expect(items.map((i) => i.textContent)).toEqual(['任务A', '任务B', '任务C'])
+  })
+
   it('捕获 window 的 error 事件，随下一轮 result 回报并清空', async () => {
     const env = makeEnv()
     env.fireWindowEvent('error', { message: 'boom', filename: 'app.html', lineno: 12 })
     env.dispatch({ atoms: 'run', id: 3, steps: [{ type: 'wait', ms: 1 }] })
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    // 步骤之间有 50 毫秒的提交等待（STEP_SETTLE_MS），结果要等它过了才回
+    await new Promise((resolve) => setTimeout(resolve, 120))
     const result = findSent(env, 'result')
     expect(result).toMatchObject({ atoms: 'result', id: 3, ok: true, error: null })
     expect(result['errors']).toEqual(['boom (app.html:12)'])

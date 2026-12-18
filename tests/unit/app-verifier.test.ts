@@ -184,6 +184,19 @@ describe('行为层验证的驱动：每条从干净状态开始', () => {
     expect(h.state.gets).toEqual([null, '["写周报"]'])
     expect(h.state.loads).toBe(2)
   })
+
+  // 2026-12-18 实测闪失：页面慢时（开着 trace 录制的端到端、后台跑着测试的真浏览器），
+  // 保存的往返会超过 2 秒；安定等待的硬上限在请求还在路上时就放行刷新，
+  // 重载读到旧值，行为层验证假报"刷新后数据不在"。刷新前的等待必须等到桥上没有在途请求。
+  it('持久化验证：保存往返超过 2 秒的慢页面上，刷新仍等到保存落地，不读到旧值', async () => {
+    vi.useFakeTimers()
+    const h = harness(persistPlan, 2600)
+    h.submit()
+    const report = await h.settle()
+    expect(report.results.map((r) => r.passed)).toEqual([true])
+    expect(h.state.gets).toEqual([null, '["写周报"]'])
+    expect(h.state.loads).toBe(2)
+  })
 })
 
 describe('行为层验证的驱动：有始有终，重新验证会再执行（ADR-0029）', () => {

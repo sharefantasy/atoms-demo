@@ -70,6 +70,9 @@ const RUN_TIMEOUT_MS = 60000
 // 页面就绪之后等它把启动时的数据读写做完（见 settleAfterReady）
 const SETTLE_IDLE_MS = 200
 const SETTLE_MAX_MS = 2000
+// 持久化分支刷新前的等待：桥上还有在途请求时不按 2 秒硬放行，放宽到 12 秒（桥请求自己 10 秒会超时回来，
+// 总有尽头）。慢页面上保存往返超过 2 秒时，抢在最后一次保存前刷新会读到旧值，行为层验证假报"刷新后数据不在"（2026-12-18 实测）
+const SETTLE_MAX_BUSY_MS = 12000
 
 type RunOutcome = { ok: boolean; error: string | null; errors: string[] }
 
@@ -213,12 +216,15 @@ export function createVerifier(opts: VerifierOptions): Verifier {
    * 清空验证数据之前也要等它：应用在动作之后自己发起的保存是异步的，验证项执行完的那一刻它可能还在路上。
    * 规则：存储桥没有未回的请求、且 200 毫秒没有新的请求，视为安定；最多等 2 秒，不用存储桥的应用只多等 200 毫秒。
    */
-  async function settleAfterReady(): Promise<void> {
+  async function settleAfterReady(strict = false): Promise<void> {
     const start = Date.now()
     lastStorageAt = start
     while (!disposed) {
       const idleFor = Date.now() - lastStorageAt
-      if ((idleFor >= SETTLE_IDLE_MS && storageInFlight === 0) || Date.now() - start >= SETTLE_MAX_MS) return
+      if (idleFor >= SETTLE_IDLE_MS && storageInFlight === 0) return
+      // 硬上限：普通等待 2 秒；strict（持久化分支刷新前）在桥上还有在途请求时放宽到 12 秒
+      const cap = strict && storageInFlight > 0 ? SETTLE_MAX_BUSY_MS : SETTLE_MAX_MS
+      if (Date.now() - start >= cap) return
       await new Promise((resolve) => setTimeout(resolve, Math.min(100, Math.max(SETTLE_IDLE_MS - idleFor, 20))))
     }
   }
@@ -289,8 +295,9 @@ export function createVerifier(opts: VerifierOptions): Verifier {
         if (passed && check.kind === 'persistence' && check.after && check.after.length > 0) {
           // 刷新前也要等存储桥安定：最后一次点击触发的保存是异步的（经父页面走接口），
           // 抢在它落地前刷新，保存就死在半路，刷新后读到的是旧值（实测 2026-12-17：
-          // 番茄钟"点两次到 2、刷新后仍是 2"因此偶发判不通过，e2e-05 / e2e-17 各中招一次）
-          await settleAfterReady()
+          // 番茄钟"点两次到 2、刷新后仍是 2"因此偶发判不通过，e2e-05 / e2e-17 各中招一次；
+          // 2026-12-18 再实测：慢页面上保存往返超 2 秒，硬上限放行了刷新，同一假象——strict 等在途请求收尾）
+          await settleAfterReady(true)
           if (disposed) return
           const reloaded = await loadUntilReady(target.artifactRef)
           if (disposed) return
