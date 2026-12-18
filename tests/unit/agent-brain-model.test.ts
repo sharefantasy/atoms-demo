@@ -1,7 +1,7 @@
 // 模型大脑的单元测试：从回复里提取内容的规则——HTML 文档前后的解释文字、代码围栏、JSON 不合法时附错误重试一次。
 import { describe, expect, it, vi } from 'vitest'
 import type { ChatMessage, ModelGateway } from '../../server/agent/model/gateway'
-import type { CodeInput, SpecInput } from '../../server/agent/brain'
+import type { CodeInput, RepairInput, SpecInput } from '../../server/agent/brain'
 import { ContentError } from '../../server/agent/brain'
 import { createModelBrain } from '../../server/agent/brain-model'
 import { testConfig } from './agent-testkit'
@@ -127,5 +127,73 @@ describe('模型大脑：JSON 的提取与重试', () => {
     await brain.code(codeInput())
     expect(complete.mock.calls[0]?.[1]?.json).toBe(true)
     expect(complete.mock.calls[1]?.[1]?.json).toBe(false)
+  })
+})
+
+describe('模型大脑：React 文件清单的解析（ADR-0031，2026-12-18 实测加固）', () => {
+  const MANIFEST = JSON.stringify({
+    files: [
+      { path: 'index.html', content: '<!doctype html>\n<html><body><div id="root"></div></body></html>' },
+      { path: 'src/main.jsx', content: "import { createRoot } from 'react'\ncreateRoot(document.getElementById('root')).render(<App />)" },
+      { path: 'src/App.jsx', content: 'export default function App() { return <div data-test="app">你好</div> }' },
+    ],
+  })
+
+  it('清单带围栏、前后有说明也能解析成 react 工程', async () => {
+    const { gateway } = gatewayWith('好的，按文件交付：\n```json\n' + MANIFEST + '\n```\n以上。')
+    const out = await createModelBrain(gateway, testConfig()).code(codeInput())
+    expect(out.html.startsWith('{"kind":"react","entry":"src/main.jsx"')).toBe(true)
+    expect(out.truncated).toBe(false)
+  })
+
+  it('清单缺入口文件：把具体原因附回去重试一次，仍缺才抛 ContentError', async () => {
+    const bad = JSON.stringify({ files: [{ path: 'index.html', content: '<html></html>' }] })
+    const { gateway, complete } = gatewayWith(bad, bad)
+    await expect(createModelBrain(gateway, testConfig()).code(codeInput())).rejects.toThrow('缺入口文件 src/main.jsx')
+    expect(complete).toHaveBeenCalledTimes(2)
+    const second = complete.mock.calls[1]?.[0] as ChatMessage[] | undefined
+    expect(second?.at(-1)?.content).toContain('缺入口文件 src/main.jsx')
+  })
+
+  it('重试之后清单修正：返回 react 工程', async () => {
+    const bad = JSON.stringify({ files: [{ path: 'index.html', content: '<html></html>' }] })
+    const { gateway, complete } = gatewayWith(bad, MANIFEST)
+    const out = await createModelBrain(gateway, testConfig()).code(codeInput())
+    expect(out.html.startsWith('{"kind":"react"')).toBe(true)
+    expect(complete).toHaveBeenCalledTimes(2)
+  })
+
+  // 2026-12-18 实测（待办清单）：清单解析不过时，旧兜底从 JSON 字符串里抠出 325 字节的转义残片存成产物
+  it('JSON 字符串里的转义 HTML 残片不再被当成单文件产物', async () => {
+    const remnant = JSON.stringify({ files: [{ path: 'index.html', content: '<!doctype html>\\n<html lang="zh">\\n<body></body>\\n</html>' }] })
+    const { gateway, complete } = gatewayWith(remnant, remnant)
+    await expect(createModelBrain(gateway, testConfig()).code(codeInput())).rejects.toThrow('缺入口文件')
+    expect(complete).toHaveBeenCalledTimes(2)
+  })
+
+  it('修复回复是不合法的文件清单：原因附回去重试一次，仍不合法才抛（不再落到 HTML 残片）', async () => {
+    const bad = JSON.stringify({ files: [{ path: 'index.html', content: 'x' }] })
+    const { gateway, complete } = gatewayWith(bad, bad)
+    const input: RepairInput = { ...io(), text: '做一个待办清单', spec: null, plan: null, verification: null, currentHtml: DOC, failedItems: [] }
+    await expect(createModelBrain(gateway, testConfig()).repair(input)).rejects.toThrow('缺入口文件')
+    expect(complete).toHaveBeenCalledTimes(2)
+  })
+
+  it('修复调用带 reminder：写进系统提示词（ADR-0029 补记）', async () => {
+    const patch = JSON.stringify({ diagnosis: '代码没做到', patch: [{ find: 'x', replace: 'y' }] })
+    const { gateway, complete } = gatewayWith(patch)
+    const input: RepairInput = {
+      ...io(),
+      text: '做一个待办清单',
+      spec: null,
+      plan: null,
+      verification: null,
+      currentHtml: DOC,
+      failedItems: ['数据存取可用'],
+      reminder: '上一轮的输出不可用：补丁命中不了',
+    }
+    await createModelBrain(gateway, testConfig()).repair(input)
+    const first = complete.mock.calls[0]?.[0] as ChatMessage[] | undefined
+    expect(first?.[0]?.content).toContain('上一轮的输出不可用：补丁命中不了')
   })
 })

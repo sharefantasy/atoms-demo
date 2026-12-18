@@ -56,6 +56,8 @@ export interface PipelineTexts extends BuildCheckTexts, Omit<VerifyTexts, 'detai
   autoRepairRound: (n: number) => string
   /** 恢复调用的判断写进卡片的一行。 */
   diagnosisItem: (text: string) => string
+  /** 同一轮里修复的输出不可用、把原因附回去再提醒一次时，卡片上的一行（ADR-0029 补记）。 */
+  repairUnusable: (reason: string) => string
   verificationRevised: string
   verificationRevisionRejected: string
   genCodeItem: (bytes: number) => string
@@ -137,6 +139,7 @@ const zh: PipelineTexts = {
   autoRecoverDetail: '行为层验证没有通过，先判断是代码没做到还是验证项写错了，再修一次',
   autoRepairRound: (n) => `自动修复（第 ${n} 次）`,
   diagnosisItem: (text) => `判断：${text}`,
+  repairUnusable: (reason) => `这一轮的输出不可用：${reason}。已把原因附回去再提醒一次。`,
   verificationRevised: '验证项已修订：只改了步骤与定位方式，完成标准没有变。',
   verificationRevisionRejected: '模型提出修订验证项，但改动了条数、顺序或对应的完成标准；没有采用，仍用原来的验证项。',
   genCodeItem: (bytes) => `index.html · ${bytes} 字节`,
@@ -214,6 +217,7 @@ const en: PipelineTexts = {
   autoRecoverDetail: 'Behaviour checks did not pass; diagnosing whether the code or the verification steps are wrong, then fixing once',
   autoRepairRound: (n) => `Auto-repair (round ${n})`,
   diagnosisItem: (text) => `Diagnosis: ${text}`,
+  repairUnusable: (reason) => `This attempt's output was unusable: ${reason}. The reason was sent back for one more try.`,
   verificationRevised: 'Verification steps revised: only the steps and selectors changed; the completion criteria are unchanged.',
   verificationRevisionRejected: 'The model proposed a verification revision that changed the number, order or wording of the completion criteria; it was not applied and the original steps stay.',
   genCodeItem: (bytes) => `index.html · ${bytes} bytes`,

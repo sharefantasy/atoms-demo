@@ -58,26 +58,44 @@ export function reactArtifactBytes(files: Record<string, string>): number {
   return Object.values(files).reduce((sum, content) => sum + Buffer.byteLength(content, 'utf8'), 0)
 }
 
-/** 模型回复 → 文件映射：{"files":[{"path","content"}]}，逐项过白名单；入口缺失或形状不对返回 null（调用方回退旧 HTML 提取）。 */
-export function modelOutputToFiles(raw: string): Record<string, string> | null {
+/** 模型回复 → 文件映射的三态判定（ADR-0031）：files 成功；notJson 是回复根本不是 JSON（走旧单文件 HTML 路径）；invalid 是 JSON 清单但哪里不对、原因写明。
+ *  容忍围栏与前后说明：``` 围栏剥掉，再取首个 { 到末个 }。此前裸 JSON.parse 会把带围栏的合法清单判死，落到 HTML 兜底后从 JSON 字符串里
+ *  切出带字面 \n 的残片存成产物（2026-12-18 实测）；区分三态之后，这种回复按"清单不合法、原因附回去重试"处理，不再产出残片。 */
+export type FilesParse = { files: Record<string, string> } | { notJson: true; invalid?: undefined } | { notJson?: false; invalid: string }
+
+export function parseModelFiles(raw: string): FilesParse {
+  let s = raw.trim()
+  const fenced = s.match(/```(?:json)?\s*([\s\S]*?)```/)
+  if (fenced?.[1] !== undefined) s = fenced[1]!.trim()
+  const first = s.indexOf('{')
+  const last = s.lastIndexOf('}')
+  if (first < 0 || last <= first) return { notJson: true }
   let parsed: unknown
   try {
-    parsed = JSON.parse(raw.trim())
+    parsed = JSON.parse(s.slice(first, last + 1))
   } catch {
-    return null
+    return { notJson: true }
   }
-  if (typeof parsed !== 'object' || parsed === null) return null
-  const files = (parsed as { files?: unknown }).files
-  if (!Array.isArray(files) || files.length === 0) return null
+  if (typeof parsed !== 'object' || parsed === null) return { notJson: true }
+  const entries = (parsed as { files?: unknown }).files
+  if (!Array.isArray(entries)) return { invalid: '是 JSON 但没有 files 数组（要 {"files":[{"path","content"}]}）' }
+  if (entries.length === 0) return { invalid: 'files 数组是空的' }
   const out: Record<string, string> = {}
-  for (const entry of files) {
-    if (typeof entry !== 'object' || entry === null) return null
+  for (const entry of entries) {
+    if (typeof entry !== 'object' || entry === null) return { invalid: 'files 里有不是对象的条目' }
     const { path, content } = entry as { path?: unknown; content?: unknown }
-    if (typeof path !== 'string' || typeof content !== 'string' || !isAllowedArtifactPath(path)) return null
+    if (typeof path !== 'string' || typeof content !== 'string') return { invalid: `条目缺 path 或 content：${JSON.stringify(entry).slice(0, 120)}` }
+    if (!isAllowedArtifactPath(path)) return { invalid: `路径不在白名单（index.html 或 src/ 下的 .jsx/.js/.css）：${path}` }
     out[path] = content
   }
-  if (!Object.prototype.hasOwnProperty.call(out, REACT_ENTRY)) return null
-  return out
+  if (!Object.prototype.hasOwnProperty.call(out, REACT_ENTRY)) return { invalid: `缺入口文件 ${REACT_ENTRY}` }
+  return { files: out }
+}
+
+/** 兼容旧调用：只关心成功与否。 */
+export function modelOutputToFiles(raw: string): Record<string, string> | null {
+  const parsed = parseModelFiles(raw)
+  return 'files' in parsed ? parsed.files : null
 }
 
 /** 给模型看的现有产物：react 工程渲染成【路径】分块的文件清单，旧产物原样（ADR-0031，补丁按 path 落文件）。 */

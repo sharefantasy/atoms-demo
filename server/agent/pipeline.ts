@@ -1317,49 +1317,71 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
     )
     await emitDemoDelay(ctx)
     await addCard(ctx.projectId, card)
-    let out: RepairOut
-    try {
-      out = await ctx.brain.repair({
-        text: ctx.messageText,
-        spec: ctx.spec,
-        plan: ctx.plan,
-        verification: ctx.verification,
-        currentHtml: promptViewOfArtifact(ctx.html),
-        failedItems,
-        language: ctx.lang,
-        signal: ctx.signal,
-        hooks: hooksFor(ctx),
-        budget: ctx.budget,
-      })
-    } catch (e) {
-      // 修复的内容不是补丁：按"没修成"处理，草稿里写原来的未通过项；额度、超时、停止各走各自的原因
-      if (e instanceof ContentError) return 'failed'
-      throw e
+    // 同一轮里输出落不了地（不是补丁也落不成文件、补丁命中不了），把原因附回去再提醒一次，仍算这一轮（ADR-0029 补记）；
+    // 再不行就按"没修成"处理，草稿里写原来的未通过项。额度、超时、停止各走各自的原因。
+    let reminder = ''
+    for (;;) {
+      let landed: { html: string; out: RepairOut } | null = null
+      let unusable = ''
+      try {
+        const out = await ctx.brain.repair({
+          text: ctx.messageText,
+          spec: ctx.spec,
+          plan: ctx.plan,
+          verification: ctx.verification,
+          currentHtml: promptViewOfArtifact(ctx.html),
+          failedItems,
+          language: ctx.lang,
+          signal: ctx.signal,
+          hooks: hooksFor(ctx),
+          budget: ctx.budget,
+          reminder: reminder === '' ? undefined : reminder,
+        })
+        if ('patch' in out) {
+          const result = applyArtifactPatches(ctx.html, out.patch)
+          if (result.errors.length > 0) {
+            unusable = `补丁在现有文件里命中不了：${result.errors.join('；')}`
+          } else {
+            ctx.appliedPatchCount = (ctx.appliedPatchCount ?? 0) + out.patch.length
+            ctx.patchErrors = []
+            landed = { html: result.html, out }
+          }
+        } else if (ctx.appliedPatchCount !== null) {
+          // 整份重写只在首次生成里接受（不变量 5）
+          unusable = '这次已经打过补丁，不能再整份重写'
+        } else if (out.truncated) {
+          unusable = '整份交付的内容不完整'
+        } else {
+          landed = { html: out.html, out }
+        }
+      } catch (e) {
+        if (!(e instanceof ContentError)) throw e
+        unusable = e.message
+      }
+      if (landed === null) {
+        const reason = unusable.slice(0, 200)
+        const line = text.repairUnusable(reason)
+        await updateCard(ctx.projectId, card.id, (c) => {
+          if (c.kind === 'activity') c.items.push(line)
+        })
+        if (reminder !== '') return 'failed'
+        reminder = `上一轮的输出不可用：${reason}。请严格按要求的格式重新输出，find 必须能在现有文件里原样找到，不要重写整份文件。`
+        continue
+      }
+      const { html, out } = landed
+      ctx.html = html
+      ctx.truncated = false
+      await store.writeArtifact(`r:${ctx.runId}`, html)
+      // 判断写回这张卡片；验证项的修订核对之后才采用（ADR-0029）
+      if ('patch' in out) {
+        const lines = [...(out.diagnosis ? [text.diagnosisItem(out.diagnosis)] : []), text.patchItem(out.patch.length)]
+        await updateCard(ctx.projectId, card.id, (c) => {
+          if (c.kind === 'activity') c.items.push(...lines)
+        })
+        await applyVerificationRevision(ctx, out)
+      }
+      return 'repaired'
     }
-    let html: string
-    if ('patch' in out) {
-      const result = applyArtifactPatches(ctx.html, out.patch)
-      if (result.errors.length > 0) return 'failed'
-      html = result.html
-      ctx.appliedPatchCount = (ctx.appliedPatchCount ?? 0) + out.patch.length
-      ctx.patchErrors = []
-    } else {
-      // 整份重写只在首次生成里接受
-      if (ctx.appliedPatchCount !== null || out.truncated) return 'failed'
-      html = out.html
-    }
-    ctx.html = html
-    ctx.truncated = false
-    await store.writeArtifact(`r:${ctx.runId}`, html)
-    // 判断写回这张卡片；验证项的修订核对之后才采用（ADR-0029）
-    if ('patch' in out) {
-      const lines = [...(out.diagnosis ? [text.diagnosisItem(out.diagnosis)] : []), text.patchItem(out.patch.length)]
-      await updateCard(ctx.projectId, card.id, (c) => {
-        if (c.kind === 'activity') c.items.push(...lines)
-      })
-      await applyVerificationRevision(ctx, out)
-    }
-    return 'repaired'
   }
 
   /** 验证项的修订（ADR-0029）：核对通过才采用并出卡片说明；不采用也出卡片说明，不悄悄丢掉。 */

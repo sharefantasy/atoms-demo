@@ -58,10 +58,12 @@ test('限流：界面出现"重试中"，最终成功，重试不超过 3 次', 
   expect(done.versions[0]?.source).toBe('model')
 
   // 上游看到的调用数：首次构建共 3 次模型调用（规格、计划、代码），规格那次带 2 次 429 重试 → 共 5 次。
-  // 重试不超过 3 次：rateLimited 应恰为 2。
+  // 重试不超过 3 次：rateLimited 应恰为 2（这是本条要验的重试上限）。
+  // 上界放宽到 9：行为层验证偶发闪失时，ADR-0029 的自动恢复会合法地多花最多两轮各一次调用
+  // （2026-12-18 生产构建实测一次 7 次调用 = 5 + 两轮恢复，最终照常出版本）；失控重试由 rateLimited===2 与界面断言守住。
   const stats = await fakeStats(request)
   expect(stats.calls).toBeGreaterThanOrEqual(5)
-  expect(stats.calls).toBeLessThanOrEqual(6)
+  expect(stats.calls).toBeLessThanOrEqual(9)
   expect(stats.rateLimited).toBe(2)
 })
 

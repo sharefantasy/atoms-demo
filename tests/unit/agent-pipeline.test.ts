@@ -345,7 +345,7 @@ describe('流水线：构建层检查不通过时自动修复一次（ADR-0021�
     expect(gw.callsOf.repair).toBe(1)
   })
 
-  it('修复的补丁命中不了：按原来的方式进草稿，原因 buildCheck、写原来的未通过项', async () => {
+  it('修复的补丁命中不了：把原因附回去再提醒一次，仍命中不了才进草稿（ADR-0029 补记）', async () => {
     const noHit = JSON.stringify({ patch: [{ find: '<找不到的一段>', replace: 'x' }] })
     const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: STORAGE_HTML, repair: noHit })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
@@ -357,7 +357,10 @@ describe('流水线：构建层检查不通过时自动修复一次（ADR-0021�
     expect(p?.drafts[0]?.reason).toBe('buildCheck')
     expect(p?.drafts[0]?.failedItems.join(' ')).toContain('数据存取可用')
     expect(p?.cards.filter((c) => c.kind === 'buildCheck')).toHaveLength(1)
-    expect(gw.callsOf.repair).toBe(1)
+    // 卡片如实写明第一次为什么不可用、已经提醒过一次；第二次仍命中不了，这一轮按没修成处理
+    const repairCard = p?.cards.filter((c) => c.kind === 'activity')[3]
+    expect(repairCard?.items.join(' ')).toContain('这一轮的输出不可用')
+    expect(gw.callsOf.repair).toBe(2)
   })
 
   it('修完仍不通过：自动继续两轮、共修三次，每次一张卡片写明判断；仍不通过才进草稿（ADR-0029）', async () => {
@@ -426,11 +429,15 @@ describe('流水线：构建层检查不通过时自动修复一次（ADR-0021�
     const patchWithoutFilter = JSON.stringify({
       patch: [{ find: '<body data-test="app">', replace: '<body data-test="app"><div>筛选</div>' }],
     })
-    const { store, pipeline, tracker, projectId } = await withVersion({
-      editDecide: EDIT_CHANGE_JSON,
-      patch: patchWithoutFilter,
-      repair: GOOD_HTML.replace('<div data-test="out">', '<div data-test="filter">筛选</div><div data-test="out">'),
-    })
+    const { store, pipeline, tracker, projectId } = await withVersion(
+      {
+        editDecide: EDIT_CHANGE_JSON,
+        patch: patchWithoutFilter,
+        repair: GOOD_HTML.replace('<div data-test="out">', '<div data-test="filter">筛选</div><div data-test="out">'),
+      },
+      // 二次提醒要再花一次调用（ADR-0029 补记）：给足额度，这条用例验的是不变量 5，不是额度
+      { limits: { callsEdit: 10 } },
+    )
     await addRun(store, projectId, { text: '加一个筛选', mode: 'build', kind: 'edit' })
     const settled = tracker.waitNext()
     await pipeline.start(projectId)
@@ -439,6 +446,8 @@ describe('流水线：构建层检查不通过时自动修复一次（ADR-0021�
     expect(p?.versions).toHaveLength(1)
     expect(p?.drafts[0]?.reason).toBe('buildCheck')
     expect(p?.drafts[0]?.failedItems.join(' ')).toContain('filter')
+    const repairCard = p?.cards.filter((c) => c.kind === 'activity' && c.title?.startsWith('自动修复'))[0]
+    expect(repairCard?.items.join(' ')).toContain('这一轮的输出不可用')
   })
 
   it('追加修改：调用额度在修复的时候用完 → 草稿照实列出没通过的项，不让"超出上限"一句盖住（ADR-0029）', async () => {
@@ -505,6 +514,37 @@ describe('流水线：不通过时先判断再恢复（ADR-0029）', () => {
     expect(recover?.items.join(' ')).toContain('判断：点击之后没有重新渲染列表')
     expect(recover?.items.join(' ')).toContain('刷新后数据不在了')
     expect(gw.callsOf.repair).toBe(1)
+  })
+
+  // 2026-12-18 实测（待办清单）：恢复的输出落不了地时，原来这一轮直接判没修成；现在把原因附回去再提醒一次
+  it('恢复的输出落不了地：附原因再提醒一次，第二次补丁命中 → 同一轮内恢复，不进草稿（ADR-0029 补记）', async () => {
+    const noHit = JSON.stringify({ patch: [{ find: '<找不到的一段>', replace: 'x' }] })
+    const { store, pipeline, gw, tracker } = await setup({
+      spec: SPEC_JSON,
+      plan: PLAN_JSON,
+      code: GOOD_HTML,
+      repair: (nth: number) => (nth === 0 ? noHit : identity('第二次的补丁就命中了')),
+    })
+    const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
+    const settled = tracker.waitNext()
+    const done = pipeline.start(projectId)
+    await waitingAttempt(store, projectId, 1)
+    await submitVerification(store, pipeline, projectId, FIRST_FAIL)
+    await waitingAttempt(store, projectId, 2)
+    await submitVerification(store, pipeline, projectId, ALL_PASS)
+    await settled
+    await done
+    const p = await store.get(projectId)
+    expect(p?.versions).toHaveLength(1)
+    expect(p?.drafts).toHaveLength(0)
+    expect(gw.callsOf.repair).toBe(2)
+    const recover = p?.cards.find((c) => c.kind === 'activity' && c.title === '自动修复')
+    // 同一张卡片上：第一次为什么不可用、提醒过一次、第二次的判断与替换
+    expect(recover?.items.join(' ')).toContain('这一轮的输出不可用')
+    expect(recover?.items.join(' ')).toContain('判断：第二次的补丁就命中了')
+    // 第二次调用把原因带回了提示词
+    const repairCalls = gw.calls.filter((m) => m.map((x) => x.content).join('\n').includes('未通过的项'))
+    expect(repairCalls[1]?.map((x) => x.content).join('\n')).toContain('上一轮的输出不可用')
   })
 
   it('两次都不通过：两轮用完进草稿，原因 verification，写最后一次没通过的项', async () => {
@@ -676,13 +716,17 @@ describe('流水线：失败进草稿，不覆盖版本（不变量 2）', () =>
 
   it('已有版本时修改失败：上一版仍可用，currentVersionId 不变', async () => {
     const badPatch = JSON.stringify({ patch: [{ find: '<不存在的串>', replace: 'x' }] })
-    const { store, pipeline, tracker } = await setup({
-      spec: SPEC_JSON,
-      plan: PLAN_JSON,
-      code: GOOD_HTML,
-      editDecide: EDIT_CHANGE_JSON,
-      patch: badPatch,
-    })
+    const { store, pipeline, tracker } = await setup(
+      {
+        spec: SPEC_JSON,
+        plan: PLAN_JSON,
+        code: GOOD_HTML,
+        editDecide: EDIT_CHANGE_JSON,
+        patch: badPatch,
+      },
+      // 二次提醒要再花一次调用（ADR-0029 补记），给足额度：这条用例验的是版本不被覆盖
+      { limits: { callsEdit: 10 } },
+    )
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     let settled = tracker.waitNext()
     const done = pipeline.start(projectId)

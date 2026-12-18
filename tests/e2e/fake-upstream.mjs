@@ -291,12 +291,14 @@ function contentFor(kind) {
 function respondPlan(body) {
   const name = scenario.name
   if (name === 'key-invalid') return { kind: 'http', status: 401, body: '{"error":{"code":"1002","message":"invalid api key"}}' }
-  if (name === 'rate-limit' && rateLimitLeft > 0) {
+  let kind = detectKind(body)
+  // model-status 的探测（probe）不占限流预算：探测在剧本切换后先于正式调用到达时会把 429 配额吃掉，
+  // “重试中”文案与调用数断言就随探测缓存（2 秒）的定时抖动（2026-12-18 实测两种假失败）
+  if (name === 'rate-limit' && kind !== 'probe' && rateLimitLeft > 0) {
     rateLimitLeft -= 1
     // Retry-After: 2 让重试文案在界面上停留得久一点，便于断言
     return { kind: 'http', status: 429, body: '{"error":{"code":"1302","message":"rate limited"}}', retryAfter: '2' }
   }
-  let kind = detectKind(body)
   if (scenario.steps && scenario.steps.length > 0) {
     kind = scenario.steps.shift()
   }

@@ -2,7 +2,7 @@
 // JSON 输出剥围栏后用 zod 校验；不合法且有额度时把错误信息附回去重试一次。
 
 import { z } from 'zod'
-import { modelOutputToFiles, serializeReactArtifact } from './artifact-files'
+import { parseModelFiles, serializeReactArtifact } from './artifact-files'
 import { PERSPECTIVE_ROLES, type PerspectiveRole } from '../../shared/team'
 import type { Disposition, Perspective, VerificationPlan } from '../../shared/types/platform'
 import type { Config } from '../config'
@@ -200,7 +200,10 @@ function extractHtml(raw: string): { html: string; truncated: boolean } {
   const start = raw.search(/<!doctype html|<html[\s>]/i)
   const end = raw.toLowerCase().lastIndexOf('</html>')
   if (start < 0 || end < start) return { html: raw.trim(), truncated: true }
-  return { html: raw.slice(start, end + '</html>'.length).trim(), truncated: false }
+  const html = raw.slice(start, end + '</html>'.length).trim()
+  // 切出来的"文档"没有一个真实换行、却带着字面 \n 或 \" 转义：是从 JSON 字符串里抠出来的残片，不是 HTML（2026-12-18 实测）
+  if (!html.includes('\n') && /\\n|\\"/.test(html)) return { html: raw.trim(), truncated: true }
+  return { html, truncated: false }
 }
 
 export function createModelBrain(gateway: ModelGateway, _config: Config): Brain {
@@ -278,15 +281,20 @@ export function createModelBrain(gateway: ModelGateway, _config: Config): Brain 
     },
 
     async code(input): Promise<CodeOut> {
-      takeBudget(input.budget)
-      const raw = await callRaw(
-        codeMessages(input.spec, input.verification, input.plan, input.language),
-        input,
-      )
-      // React 多文件工程（ADR-0031）：回复是 JSON 文件清单；解析不过再按旧单文件 HTML 提取兜底
-      const files = modelOutputToFiles(raw)
-      if (files) return { html: serializeReactArtifact(files), truncated: false }
-      return extractHtml(raw)
+      // React 多文件工程（ADR-0031）：回复是 JSON 文件清单；清单是 JSON 但不合法（带围栏、缺入口、路径越界……）
+      // 与其它 JSON 调用同一规则——把具体原因附回去重试一次（重试也计额度）。回复根本不是 JSON 才走旧单文件 HTML 提取。
+      const attempt = codeMessages(input.spec, input.verification, input.plan, input.language)
+      for (let i = 0; ; i++) {
+        takeBudget(input.budget)
+        const raw = await callRaw(attempt, input)
+        const parsed = parseModelFiles(raw)
+        if ('files' in parsed) return { html: serializeReactArtifact(parsed.files), truncated: false }
+        if (parsed.notJson) return extractHtml(raw)
+        // 清单是 JSON 但不合法：把具体原因附回去重试一次（重试也计额度）。不从中抢救 HTML 残片——
+        // 那是从 JSON 字符串里抠出来的（2026-12-18 实测存成过 325 字节的壳），宁可重试也不存残片。
+        if (i >= 1) throw new ContentError(`写代码的内容无法通过校验：${parsed.invalid}`)
+        attachError(attempt, raw, parsed.invalid)
+      }
     },
 
     async edit(input: EditInput): Promise<EditOut> {
@@ -312,32 +320,45 @@ export function createModelBrain(gateway: ModelGateway, _config: Config): Brain 
 
     async repair(input: RepairInput): Promise<RepairOut> {
       if (input.currentHtml) {
-        takeBudget(input.budget)
-        const raw = await callRaw(repairMessages({ ...input, language: input.language }), input)
-        try {
-          const parsed = repairOutSchema.safeParse(extractJson(raw))
-          if (parsed.success) {
-            const out: Extract<RepairOut, { patch: unknown }> = { patch: parsed.data.patch }
-            if (typeof parsed.data.diagnosis === 'string' && parsed.data.diagnosis.trim() !== '') {
-              out.diagnosis = parsed.data.diagnosis.trim().slice(0, 300)
+        const attempt = repairMessages(input)
+        for (let i = 0; ; i++) {
+          takeBudget(input.budget)
+          const raw = await callRaw(attempt, input)
+          try {
+            const parsed = repairOutSchema.safeParse(extractJson(raw))
+            if (parsed.success) {
+              const out: Extract<RepairOut, { patch: unknown }> = { patch: parsed.data.patch }
+              if (typeof parsed.data.diagnosis === 'string' && parsed.data.diagnosis.trim() !== '') {
+                out.diagnosis = parsed.data.diagnosis.trim().slice(0, 300)
+              }
+              if (parsed.data.verification !== undefined) out.verification = parsed.data.verification as VerificationPlan
+              return out
             }
-            if (parsed.data.verification !== undefined) out.verification = parsed.data.verification as VerificationPlan
-            return out
+          } catch {
+            // 回复不是 JSON：落到下面的整份 HTML 兜底
           }
-        } catch {
-          // 落到下面的整份 HTML 兜底
+          const manifest = parseModelFiles(raw)
+          if ('files' in manifest) return { html: serializeReactArtifact(manifest.files), truncated: false }
+          if (manifest.notJson) {
+            const whole = extractHtml(raw)
+            if (!whole.truncated) return whole
+            throw new ContentError('修复的内容既不是补丁也不是完整 HTML')
+          }
+          // 是 JSON 清单但不合法：原因附回去重试一次，与其它 JSON 调用同一规则；不从中抢救 HTML 残片
+          if (i >= 1) throw new ContentError(`修复的内容无法通过校验：${manifest.invalid}`)
+          attachError(attempt, raw, manifest.invalid)
         }
-        const files = modelOutputToFiles(raw)
-        if (files) return { html: serializeReactArtifact(files), truncated: false }
-        const whole = extractHtml(raw)
-        if (!whole.truncated) return whole
-        throw new ContentError('修复的内容既不是补丁也不是完整 HTML')
       }
-      takeBudget(input.budget)
-      const raw = await callRaw(repairMessages({ ...input, language: input.language }), input)
-      const files = modelOutputToFiles(raw)
-      if (files) return { html: serializeReactArtifact(files), truncated: false }
-      return extractHtml(raw)
+      const attempt = repairMessages(input)
+      for (let i = 0; ; i++) {
+        takeBudget(input.budget)
+        const raw = await callRaw(attempt, input)
+        const parsed = parseModelFiles(raw)
+        if ('files' in parsed) return { html: serializeReactArtifact(parsed.files), truncated: false }
+        if (parsed.notJson) return extractHtml(raw)
+        if (i >= 1) throw new ContentError(`修复的内容无法通过校验：${parsed.invalid}`)
+        attachError(attempt, raw, parsed.invalid)
+      }
     },
   }
 }

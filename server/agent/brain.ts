@@ -132,6 +132,8 @@ export interface RepairInput extends BrainIo {
   currentHtml: string | null
   /** 从草稿继续时带的未通过项。 */
   failedItems: string[]
+  /** 上一轮的输出不可用后，流水线把原因附回去再提醒一次（ADR-0029 补记）；首次为空。 */
+  reminder?: string
 }
 
 export type RepairOut =

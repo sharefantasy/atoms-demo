@@ -145,10 +145,12 @@ export function repairMessages(input: {
   currentHtml: string | null
   failedItems: string[]
   language: Language
+  /** 上一轮输出不可用的原因（ADR-0029 补记）；首次为空串。 */
+  reminder?: string
 }): ChatMessage[] {
   // 有代码就以补丁修，没有代码（上次没留下任何东西）就整份重写：两份提示词各是一个文件
   const file: PromptFile = input.currentHtml ? 'engineer-repair-patch' : 'engineer-repair-full'
-  const system = renderPrompt(file, { langRule: langRule(input.language) })
+  const system = renderPrompt(file, { langRule: langRule(input.language), reminder: input.reminder ?? '' })
   if (input.currentHtml) {
     return [
       { role: 'system', content: system },
