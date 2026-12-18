@@ -159,6 +159,25 @@ function healthCheck(config) {
   }
   if (!ok) fail(`容器起来后 40 秒内 ${config.basePath}/api/examples 没有就绪`, 'docker compose logs 查看容器日志；确认后重试 deploy')
   console.log(`✓ 容器健康检查通过（127.0.0.1:3000${config.basePath}）`)
+
+  // 静态资产探测：页面 200 但 /_nuxt/* 404 时浏览器拿到的是白屏（2026-12-17 的线上缺陷就是这一种，
+  // 只探 API 漏得过）；从页面里取第一个资产地址实际拉一次。远端命令不能含单引号（remote 的包裹方式）。
+  let assetOk = false
+  let assetInfo = ''
+  for (let i = 0; i < 5 && !assetOk; i += 1) {
+    const probe = remoteCapture(config, [
+      `page=$(curl -s -m 5 http://127.0.0.1:3000${config.basePath}/)`,
+      'asset=$(printf %s "$page" | grep -oE "(src|href)=\\"[^\\"]*_nuxt/[^\\"]*\\"" | head -1 | cut -d"\\"" -f2)',
+      'if [ -n "$asset" ]; then curl -s -m 5 -o /dev/null -w "%{http_code} $asset" "http://127.0.0.1:3000$asset"',
+      'else echo NOASSET; fi',
+    ].join('; ')).trim()
+    if (probe === 'NOASSET') { assetInfo = probe; break }
+    if (probe.startsWith('200 ')) { assetOk = true; assetInfo = probe }
+    else { assetInfo = probe || 'EMPTY'; spawnSync('sleep', ['1']) }
+  }
+  if (assetOk) console.log(`✓ 静态资产可访问：${assetInfo.slice(4)}`)
+  else if (assetInfo === 'NOASSET') fail('首页 HTML 里没有找到任何 /_nuxt/ 资产引用', '检查 nitro.serveStatic 与构建产物是否进了镜像；本地 npm run build && npm start 对照')
+  else fail(`静态资产探测失败（${assetInfo}）`, 'docker compose logs 查看容器日志；在服务器上 curl 该资产地址定位')
   if (config.host) {
     // 容器重建后的几十秒里入口路由会短暂消失（旧容器移除、网关重新发现），所以带重试
     let body = ''
