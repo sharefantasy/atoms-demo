@@ -1,10 +1,11 @@
 // 假的 OpenAI 兼容上游：给 e2e-15（真实模型通道）当靶子。
-// 监听 3199；剧本由 POST /__scenario 切换，调用次数在 GET /__stats。
+// 监听 3199（UPSTREAM_PORT 可改，生产构建的 e2e 用 3399 错开）；剧本由 POST /__scenario 切换，调用次数在 GET /__stats。
 // 纯 Node http，不用依赖；不写任何真实密钥（测试里配的是 MODEL_API_KEY=test）。
 
 import http from 'node:http'
 
-const PORT = 3199
+// 端口默认 3199；生产构建的 e2e 用 UPSTREAM_PORT=3399 错开，允许两套并行
+const PORT = Number(process.env.UPSTREAM_PORT ?? 3199)
 
 // ---------- 剧本与计数 ----------
 

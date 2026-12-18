@@ -189,6 +189,7 @@ npm run dev            # 开发：http://localhost:3000（没有配置 Key 时�
 npm run typecheck      # 类型检查（vue-tsc）
 npm test               # 单元测试（vitest）
 npm run test:e2e       # 端到端测试（Playwright + 系统 Chrome；自带三个服务：演示 / 上限 / 假的模型通道）
+npm run test:e2e:prod  # 先 npm run build，再对生产构建跑同一套端到端（开发绿不等于产物绿）
 npm run build          # 生产构建 → .output/
 npm start              # 生产启动：node .output/server/index.mjs
 ```

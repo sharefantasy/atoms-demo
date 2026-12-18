@@ -9,6 +9,7 @@
     "typecheck": "nuxt typecheck",
     "test": "vitest run",
     "test:e2e": "playwright test",
+    "test:e2e:prod": "npm run build && E2E_UPSTREAM=http://127.0.0.1:3399 playwright test -c tests/e2e/playwright.prod.config.cjs",
     "check:docs": "node scripts/check-docs.mjs",
     "deploy": "node scripts/deploy.mjs",
     "postinstall": "nuxt prepare"

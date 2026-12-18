@@ -17,8 +17,9 @@ export const editFilter = '加一个筛选：全部、未完成、已完成'
 /** 一次演示生成从发起到落库的常规时长之内，等待的上限。 */
 export const idleTimeout = 90_000
 
-/** 假上游的地址（仅 e2e-15 使用）。 */
-export const FAKE_UPSTREAM = 'http://127.0.0.1:3199'
+/** 假上游的地址（e2e-15 / e2e-22 切剧本用）。生产构建那套配置把上游挪到 3399（见 playwright.prod.config.cjs），
+ *  用 E2E_UPSTREAM 覆盖；开发配置不动，仍是 3199。 */
+export const FAKE_UPSTREAM = process.env.E2E_UPSTREAM ?? 'http://127.0.0.1:3199'
 
 // ---------- 接口 ----------
 
