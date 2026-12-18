@@ -59,6 +59,53 @@ export const RUNTIME_SOURCE = `(function () {
     remove: function (key) { return call('del', key == null ? '' : String(key)); }
   };
 
+  // localStorage 垫片（ADR-0030）：沙箱没有同源，原生 localStorage 访问即抛错；生成物就写标准 API，
+  // 平台垫实现——读走注入的快照（同步），写更新内存并异步经存储桥落库（按项目、按验证前缀隔离）。
+  var lsData = {};
+  var snap = window.__ATOMS_DATA__;
+  if (snap && typeof snap === 'object') {
+    for (var sk in snap) {
+      if (Object.prototype.hasOwnProperty.call(snap, sk) && typeof snap[sk] === 'string') lsData[sk] = snap[sk];
+    }
+  }
+  function lsFlush(op, key, value) {
+    call(op, key, value).then(function () {}, function (err) {
+      addError('保存数据没有成功：' + (err && err.message ? err.message : String(err)));
+    });
+  }
+  var lsShim = {
+    get length() { return Object.keys(lsData).length; },
+    clear: function () {
+      var keys = Object.keys(lsData);
+      for (var i = 0; i < keys.length; i++) {
+        delete lsData[keys[i]];
+        lsFlush('del', keys[i]);
+      }
+    },
+    getItem: function (k) {
+      k = k == null ? '' : String(k);
+      return Object.prototype.hasOwnProperty.call(lsData, k) ? lsData[k] : null;
+    },
+    key: function (i) {
+      var keys = Object.keys(lsData);
+      i = Number(i);
+      return i >= 0 && i < keys.length ? keys[i] : null;
+    },
+    removeItem: function (k) {
+      k = k == null ? '' : String(k);
+      if (Object.prototype.hasOwnProperty.call(lsData, k)) delete lsData[k];
+      lsFlush('del', k);
+    },
+    setItem: function (k, v) {
+      k = k == null ? '' : String(k);
+      lsData[k] = v == null ? '' : String(v);
+      lsFlush('set', k, lsData[k]);
+    }
+  };
+  try {
+    Object.defineProperty(window, 'localStorage', { configurable: false, enumerable: true, value: lsShim });
+  } catch (e) { /* 极老的环境定义不了就算了，window.atoms 仍可用 */ }
+
   // 捕获脚本报错（error 与 unhandledrejection），累计进 errors，随下一轮 result 一并回报。
   window.addEventListener('error', function (e) {
     var msg = e && e.message ? e.message : String(e);
@@ -264,20 +311,21 @@ export const RUNTIME_SOURCE = `(function () {
 })();
 `
 
-/** 注入时放进 <script> 开头的引导行：给运行时带上上下文。`<` 转义，防止值里出现闭合标签。 */
-function bootLine(opts: { projectId: string; ref: string; mode: 'preview' | 'verify' }): string {
+/** 注入时放进 <script> 开头的引导行：给运行时带上上下文与数据快照。`<` 转义，防止值里出现闭合标签。 */
+function bootLine(opts: { projectId: string; ref: string; mode: 'preview' | 'verify'; snapshot?: Record<string, string> }): string {
   const json = JSON.stringify({ projectId: opts.projectId, ref: opts.ref, mode: opts.mode }).replace(/</g, '\\u003c')
-  return `window.__ATOMS_BOOT__=${json};\n`
+  const snap = JSON.stringify(opts.snapshot ?? {}).replace(/</g, '\\u003c')
+  return `window.__ATOMS_BOOT__=${json};\nwindow.__ATOMS_DATA__=${snap};\n`
 }
 
 /**
  * 把运行时插进生成物 HTML：优先插在 </head> 之前（在正文脚本之前执行）；
  * 没有 </head> 就插在 <html …> 开始标签之后；连 <html> 都没有就放在最前面。
- * 除插入点外，原文一字不动。
+ * 除插入点外，原文一字不动。snapshot 是 localStorage 垫片的启动数据（ADR-0030）。
  */
 export function injectRuntime(
   html: string,
-  opts: { projectId: string; ref: string; mode: 'preview' | 'verify' },
+  opts: { projectId: string; ref: string; mode: 'preview' | 'verify'; snapshot?: Record<string, string> },
 ): string {
   const block = '<script>' + bootLine(opts) + RUNTIME_SOURCE + '</script>'
   const headClose = /<\/head\s*>/i.exec(html)

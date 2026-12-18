@@ -5,9 +5,12 @@ import type { CheckItem, Language } from '../../shared/types/platform'
 import { loadConfig } from '../config'
 import { buildCheckLabels } from './labels'
 import { hasDataTest } from './selectors'
+import { transform } from 'sucrase'
 
 export interface BuildCheckInput {
   html: string
+  /** react 多文件产物给出（ADR-0031）：html 传拼接文本，脚本可编译逐文件过 sucrase，完整性以 JSON 可解析为准。 */
+  files?: Record<string, string>
   truncated: boolean
   isPatch: boolean
   patchErrors: string[]
@@ -38,7 +41,8 @@ export function runBuildCheck(input: BuildCheckInput, lang: Language = 'zh'): Ch
     detail: sizeOk ? `${formatKb(input.artifactBytes)} KB ≤ ${formatKb(limit)} KB` : `${t.sizeOver}：${formatKb(input.artifactBytes)} KB > ${formatKb(limit)} KB`,
   })
 
-  const completeOk = !input.truncated && input.html.trimEnd().endsWith('</html>')
+  // react 产物的完整性 = 清单可解析（pipeline 只在解析成功后才走检查），单文件产物看 </html> 收尾
+  const completeOk = input.files ? !input.truncated : !input.truncated && input.html.trimEnd().endsWith('</html>')
   items.push({
     id: 'complete',
     label: t.complete,
@@ -57,27 +61,50 @@ export function runBuildCheck(input: BuildCheckInput, lang: Language = 'zh'): Ch
   })
 
   const scriptProblems: string[] = []
-  const scripts = extractInlineScripts(input.html)
-  for (let i = 0; i < scripts.length; i++) {
-    const code = scripts[i]
-    if (code === undefined || code.trim() === '') continue
-    try {
-      // 只编译不运行：new Function 只做语法解析
-      new Function(code)
-    } catch (e) {
-      scriptProblems.push(`第 ${i + 1} 段脚本：${e instanceof Error ? e.message : String(e)}`)
+  if (input.files) {
+    // react 产物：逐文件过 sucrase——只做字符串变换，变换抛错即语法问题（不变量 3 保持）
+    const codeFiles = Object.keys(input.files).filter((p) => /\.(jsx|js)$/.test(p)).sort()
+    for (const path of codeFiles) {
+      try {
+        transform(input.files[path]!, { transforms: ['jsx', 'imports'], filePath: path, production: true })
+      } catch (e) {
+        scriptProblems.push(`${path}：${e instanceof Error ? e.message : String(e)}`)
+      }
     }
+    items.push({
+      id: 'scripts',
+      label: t.scripts,
+      passed: scriptProblems.length === 0,
+      detail: scriptProblems.length === 0 ? `${codeFiles.length} 个文件均可编译` : scriptProblems.join('；'),
+    })
+  } else {
+    const scripts = extractInlineScripts(input.html)
+    for (let i = 0; i < scripts.length; i++) {
+      const code = scripts[i]
+      if (code === undefined || code.trim() === '') continue
+      try {
+        // 只编译不运行：new Function 只做语法解析
+        new Function(code)
+      } catch (e) {
+        scriptProblems.push(`第 ${i + 1} 段脚本：${e instanceof Error ? e.message : String(e)}`)
+      }
+    }
+    items.push({
+      id: 'scripts',
+      label: t.scripts,
+      passed: scriptProblems.length === 0,
+      detail: scriptProblems.length === 0 ? `${scripts.length} 段脚本均可编译` : scriptProblems.join('；'),
+    })
   }
-  items.push({
-    id: 'scripts',
-    label: t.scripts,
-    passed: scriptProblems.length === 0,
-    detail: scriptProblems.length === 0 ? `${scripts.length} 段脚本均可编译` : scriptProblems.join('；'),
-  })
 
+  // react 产物（ADR-0031）：index.html 里的 vite 标准入口脚本由装配器接管（剥掉重装），
+  // 不算外部引用；其余外链照拦。
+  const externalScanText = input.files
+    ? input.html.replace(/<script\s+type="module"\s+src="\/src\/main\.jsx"\s*><\/script>/gi, '')
+    : input.html
   const externalHits: string[] = []
   for (const pattern of EXTERNAL_PATTERNS) {
-    const m = pattern.exec(input.html)
+    const m = pattern.exec(externalScanText)
     const hit = m?.[0]?.trim().slice(0, 60)
     if (hit) externalHits.push(hit)
   }
@@ -89,10 +116,10 @@ export function runBuildCheck(input: BuildCheckInput, lang: Language = 'zh'): Ch
     detail: selfContainedOk ? t.detailOk : `${t.detailExternal}：${externalHits[0]}`,
   })
 
-  // 沙箱 iframe 不带同源权限，浏览器本地存储一访问就抛错。只用了它们、又没用存储桥的产物在这里拦下，
-  // 原因写得明确（实测模型偶尔会写 localStorage）；两者都出现的（先试本地存储、失败再走存储桥）不拦，交给行为层验证。
-  const usesBrowserStorage = /\b(?:localStorage|sessionStorage|indexedDB)\b/.test(input.html)
-  const storageOk = !usesBrowserStorage || /window\.atoms/.test(input.html)
+  // 持久化契约就是 localStorage，沙箱里由平台垫实现（ADR-0030），不再拦；垫片只垫 localStorage，
+  // sessionStorage 与 indexedDB 仍没有、仍拦（前者语义本就不是持久化，后者不垫）。
+  const usesUnsupportedStorage = /\b(?:sessionStorage|indexedDB)\b/.test(input.html)
+  const storageOk = !usesUnsupportedStorage
   // 存储桥只有 get / set / remove 三个方法（server/preview/runtime.ts）。调了别的（实测 2026-12-17：模型写了 window.atoms.setItem / getItem）数据存不进去，
   // 行为层验证要到"刷新后仍在"才发现；在这里按文本拦下，原因直接指向正确的调用。按文本判断，只认 window.atoms.方法( 这种写法。
   const unknownBridgeCalls = [

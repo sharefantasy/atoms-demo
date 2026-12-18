@@ -2,6 +2,7 @@
 // JSON 输出剥围栏后用 zod 校验；不合法且有额度时把错误信息附回去重试一次。
 
 import { z } from 'zod'
+import { modelOutputToFiles, serializeReactArtifact } from './artifact-files'
 import { PERSPECTIVE_ROLES, type PerspectiveRole } from '../../shared/team'
 import type { Disposition, Perspective, VerificationPlan } from '../../shared/types/platform'
 import type { Config } from '../config'
@@ -170,7 +171,7 @@ const editOutSchema = z.union([
 ])
 
 const patchOutSchema = z.object({
-  patch: z.array(z.object({ find: z.string(), replace: z.string() })).min(1),
+  patch: z.array(z.object({ find: z.string(), replace: z.string(), path: z.string().optional(), create: z.boolean().optional() })).min(1),
 })
 
 // 恢复调用的输出（ADR-0029）：补丁之外多一个判断与可选的验证项修订。修订是外部输入，形状在这里不拦——
@@ -282,6 +283,9 @@ export function createModelBrain(gateway: ModelGateway, _config: Config): Brain 
         codeMessages(input.spec, input.verification, input.plan, input.language),
         input,
       )
+      // React 多文件工程（ADR-0031）：回复是 JSON 文件清单；解析不过再按旧单文件 HTML 提取兜底
+      const files = modelOutputToFiles(raw)
+      if (files) return { html: serializeReactArtifact(files), truncated: false }
       return extractHtml(raw)
     },
 
@@ -323,12 +327,16 @@ export function createModelBrain(gateway: ModelGateway, _config: Config): Brain 
         } catch {
           // 落到下面的整份 HTML 兜底
         }
+        const files = modelOutputToFiles(raw)
+        if (files) return { html: serializeReactArtifact(files), truncated: false }
         const whole = extractHtml(raw)
         if (!whole.truncated) return whole
         throw new ContentError('修复的内容既不是补丁也不是完整 HTML')
       }
       takeBudget(input.budget)
       const raw = await callRaw(repairMessages({ ...input, language: input.language }), input)
+      const files = modelOutputToFiles(raw)
+      if (files) return { html: serializeReactArtifact(files), truncated: false }
       return extractHtml(raw)
     },
   }

@@ -85,6 +85,8 @@ interface EnvInit {
   elementWaitMs?: number
   /** document.querySelector 的返回值；不给就是找不到任何元素 */
   querySelector?: (selector: string) => unknown
+  /** localStorage 垫片的启动快照（__ATOMS_DATA__，ADR-0030） */
+  snapshot?: Record<string, string>
 }
 
 interface FakeAtoms {
@@ -95,9 +97,9 @@ interface FakeAtoms {
 }
 
 /** 从 injectRuntime 的真实输出里取出 <script> 正文（含引导行），保证测的就是注入产物。 */
-function scriptBodyOf(mode: 'preview' | 'verify' = 'preview'): string {
+function scriptBodyOf(mode: 'preview' | 'verify' = 'preview', snapshot?: Record<string, string>): string {
   const html = '<!DOCTYPE html><html><head></head><body></body></html>'
-  const out = injectRuntime(html, bootOpts(mode))
+  const out = injectRuntime(html, { ...bootOpts(mode), snapshot })
   const start = out.indexOf('<script>')
   const end = out.indexOf('</script>', start)
   return out.slice(start + '<script>'.length, end)
@@ -132,7 +134,7 @@ function makeEnv(init: EnvInit = {}) {
     console,
   }
   vm.createContext(sandbox)
-  let body = scriptBodyOf(init.mode)
+  let body = scriptBodyOf(init.mode, init.snapshot)
   if (init.expectWaitMs) body = body.replace('var EXPECT_WAIT_MS = 5000;', `var EXPECT_WAIT_MS = ${String(init.expectWaitMs)};`)
   if (init.elementWaitMs) body = body.replace('var ELEMENT_WAIT_MS = 3000;', `var ELEMENT_WAIT_MS = ${String(init.elementWaitMs)};`)
   vm.runInContext(body, sandbox)
@@ -309,5 +311,65 @@ describe('RUNTIME_SOURCE（vm 里的假环境）', () => {
     // 沙箱 realm 里的 Error 不是宿主 Error 的实例，只按消息断言
     expect(rejection).not.toBeNull()
     expect(String((rejection as Error).message)).toContain('超时')
+  })
+})
+
+describe('localStorage 垫片（ADR-0030）', () => {
+  it('getItem 同步读快照：有键返回值、无键返回 null；快照在引导行里注入', () => {
+    const env = makeEnv({ snapshot: { 'todo.tasks': '["a"]' } })
+    const ls = env.win.localStorage as Storage
+    expect(ls.getItem('todo.tasks')).toBe('["a"]')
+    expect(ls.getItem('missing')).toBeNull()
+  })
+
+  it('setItem 同步更新内存并异步经存储桥发 set；removeItem 发 del；verify 模式带 scope', async () => {
+    const env = makeEnv({ snapshot: { a: '1' } })
+    const ls = env.win.localStorage as Storage
+    ls.setItem('a', '2')
+    ls.setItem('b', '3')
+    expect(ls.getItem('a')).toBe('2')
+    expect(ls.getItem('b')).toBe('3')
+    expect(ls.length).toBe(2)
+    expect(ls.key(1)).toBe('b')
+    await env.flush()
+    expect(env.sent).toContainEqual({ atoms: 'set', id: 1, key: 'a', value: '2', scope: 'app' })
+    expect(env.sent).toContainEqual({ atoms: 'set', id: 2, key: 'b', value: '3', scope: 'app' })
+    ls.removeItem('a')
+    expect(ls.getItem('a')).toBeNull()
+    await env.flush()
+    expect(env.sent).toContainEqual({ atoms: 'del', id: 3, key: 'a', scope: 'app' })
+  })
+
+  it('verify 模式下写操作照发 verify scope（父页面按前缀落库）', async () => {
+    const env = makeEnv({ mode: 'verify', snapshot: { k: 'v' } })
+    const ls = env.win.localStorage as Storage
+    expect(ls.getItem('k')).toBe('v')
+    ls.setItem('k', 'v2')
+    await env.flush()
+    expect(env.sent).toContainEqual({ atoms: 'set', id: 1, key: 'k', value: 'v2', scope: 'verify' })
+  })
+
+  it('clear 清掉全部键并逐键发 del', async () => {
+    const env = makeEnv({ snapshot: { a: '1', b: '2' } })
+    const ls = env.win.localStorage as Storage
+    ls.clear()
+    expect(ls.length).toBe(0)
+    expect(ls.getItem('a')).toBeNull()
+    await env.flush()
+    const dels = env.sent.filter((m) => m['atoms'] === 'del').map((m) => m['key'])
+    expect(dels.sort()).toEqual(['a', 'b'])
+  })
+
+  it('sessionStorage 不垫：原生访问会抛错的行为保持不变', () => {
+    const env = makeEnv()
+    expect('sessionStorage' in env.win).toBe(false)
+  })
+
+  it('不在 iframe 里（standalone）：写操作不抛错，只把保存失败计入运行时错误', async () => {
+    const env = makeEnv({ standalone: true, snapshot: { a: '1' } })
+    const ls = env.win.localStorage as Storage
+    expect(ls.getItem('a')).toBe('1')
+    expect(() => ls.setItem('a', '2')).not.toThrow()
+    expect(ls.getItem('a')).toBe('2')
   })
 })

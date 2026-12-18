@@ -4,6 +4,7 @@
 import type { PerspectiveRole } from '../../shared/team'
 import type { Disposition, Language, Mode, Perspective, ReportData, Source, SpecData, PlanData, VerificationPlan } from '../../shared/types/platform'
 import type { CallHooks } from './model/gateway'
+import type { PatchEntry } from './patch'
 
 /** 一次生成里模型调用的额度：大脑在每次调用前 take()，超出就抛 BudgetError。 */
 export interface CallBudget {
@@ -116,7 +117,7 @@ export type EditOut =
       changes: string[]
       criteria: string[]
       verification: VerificationPlan
-      patch: { find: string; replace: string }[]
+      patch: PatchEntry[]
       /** 演示大脑会带上场景记录里的收尾汇报；模型实现不带，由流水线组装。 */
       report?: ReportData
     }
@@ -136,7 +137,7 @@ export interface RepairInput extends BrainIo {
 export type RepairOut =
   | ({ html: string; truncated: boolean } & Pick<CodeOut, 'buildSteps' | 'report'>)
   | {
-      patch: { find: string; replace: string }[]
+      patch: PatchEntry[]
       /** 判断：是代码没做到，还是验证项写错了（ADR-0029）。一句话，写进卡片。 */
       diagnosis?: string
       /** 判为验证项写错时给出的修订。外部输入：流水线先核对（只许改步骤），不合规不采用。 */

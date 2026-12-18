@@ -59,6 +59,8 @@ export interface PipelineTexts extends BuildCheckTexts, Omit<VerifyTexts, 'detai
   verificationRevised: string
   verificationRevisionRejected: string
   genCodeItem: (bytes: number) => string
+  /** react 多文件产物的生成卡片一行（ADR-0031）。 */
+  genCodeReactItem: (files: number, bytes: number) => string
   patchItem: (n: number) => string
   acceptanceTitle: string
   acceptanceDetail: (total: number, passed: number) => string
@@ -99,7 +101,7 @@ const zh: PipelineTexts = {
   html: 'HTML 结构完整',
   scripts: '脚本可编译',
   selfContained: '不引用外部资源',
-  storage: '数据经存储桥存取',
+  storage: '数据存取可用',
   selectors: '验证项的定位名都在代码里',
   patch: '补丁精确应用',
   sizeOver: '生成物超出大小上限',
@@ -108,7 +110,7 @@ const zh: PipelineTexts = {
   detailTruncated: '输出被截断，没有完整的 HTML 文档',
   detailHtml: '缺少 <html>、<body> 或 </html> 结构',
   detailExternal: '引用了外部资源',
-  detailStorage: '沙箱预览里访问 localStorage / sessionStorage / indexedDB 会直接报错；要保存的数据请经 window.atoms 存取',
+  detailStorage: '持久化用 localStorage（平台在沙箱里垫实现，刷新后还在）；sessionStorage 与 indexedDB 没有垫、访问会报错，请改用 localStorage',
   detailBridge: '存储桥只有三个方法：await window.atoms.get(key) 读、await window.atoms.set(key, value) 写、await window.atoms.remove(key) 删；下面这些调用不存在，数据存不进去',
   detailAwait: '存储桥的读写返回 Promise：要 await window.atoms.get(key) 之后再解析，await window.atoms.set(key, value) 之后再继续；有调用没有等它完成，读到的不是数据',
   detailSelectorsOk: (n) => `${n} 个 data-test 都在代码里`,
@@ -138,6 +140,7 @@ const zh: PipelineTexts = {
   verificationRevised: '验证项已修订：只改了步骤与定位方式，完成标准没有变。',
   verificationRevisionRejected: '模型提出修订验证项，但改动了条数、顺序或对应的完成标准；没有采用，仍用原来的验证项。',
   genCodeItem: (bytes) => `index.html · ${bytes} 字节`,
+  genCodeReactItem: (files, bytes) => `React 工程 · ${files} 个文件 · ${bytes} 字节`,
   patchItem: (n) => `替换了 ${n} 处`,
   acceptanceTitle: '对照完成标准',
   acceptanceDetail: (total, passed) => `共 ${total} 条完成标准，通过 ${passed} 条`,
@@ -175,7 +178,7 @@ const en: PipelineTexts = {
   html: 'HTML structure parses',
   scripts: 'Scripts compile',
   selfContained: 'No external references',
-  storage: 'Data goes through the storage bridge',
+  storage: 'Data storage works',
   selectors: 'Verification selectors exist in the code',
   patch: 'Patches applied exactly once',
   sizeOver: 'Artifact exceeds the size limit',
@@ -184,7 +187,7 @@ const en: PipelineTexts = {
   detailTruncated: 'Output truncated, no complete HTML document',
   detailHtml: 'Missing <html>, <body> or </html> structure',
   detailExternal: 'References an external resource',
-  detailStorage: 'Inside the sandbox preview, localStorage / sessionStorage / indexedDB throw on access; keep saved data through window.atoms',
+  detailStorage: 'Persist with localStorage (the platform shims it inside the sandbox; data survives refresh); sessionStorage and indexedDB are not shimmed and throw — use localStorage instead',
   detailBridge: 'The storage bridge has only three methods, await window.atoms.get(key) to read, await window.atoms.set(key, value) to write and await window.atoms.remove(key) to delete; these calls do not exist, so nothing is saved',
   detailAwait: 'Reads and writes through the storage bridge return a Promise: await window.atoms.get(key) before parsing and await window.atoms.set(key, value) before moving on; some calls do not wait, so they never see the data',
   detailSelectorsOk: (n) => `All ${n} data-test names used by the checks are in the code`,
@@ -214,6 +217,7 @@ const en: PipelineTexts = {
   verificationRevised: 'Verification steps revised: only the steps and selectors changed; the completion criteria are unchanged.',
   verificationRevisionRejected: 'The model proposed a verification revision that changed the number, order or wording of the completion criteria; it was not applied and the original steps stay.',
   genCodeItem: (bytes) => `index.html · ${bytes} bytes`,
+  genCodeReactItem: (files, bytes) => `React project · ${files} files · ${bytes} bytes`,
   patchItem: (n) => `Applied ${n} replacement${n === 1 ? '' : 's'}`,
   acceptanceTitle: 'Checking acceptance criteria',
   acceptanceDetail: (total, passed) => `${total} criteria in total, ${passed} passed`,

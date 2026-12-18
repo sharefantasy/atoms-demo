@@ -6,7 +6,8 @@ import type { ModelGateway } from '../../server/agent/model/gateway'
 import type { Pipeline } from '../../server/agent/pipeline'
 import type { Config } from '../../server/config'
 import { ApiError } from '../../server/platform/errors'
-import { createPlatform } from '../../server/platform/platform'
+import { appDataSnapshot, createPlatform } from '../../server/platform/platform'
+import { serializeReactArtifact } from '../../server/agent/artifact-files'
 import { createStore, type Store } from '../../server/platform/store'
 import type { ProjectEvent, RunState } from '../../shared/types/platform'
 
@@ -746,6 +747,77 @@ describe('readArtifactHtml 与 appData', () => {
 
     await platform.deleteAppData(p.id, { key: 'tasks' })
     expect(await platform.getAppData(p.id, 'tasks')).toBeNull()
+  })
+
+  it('appDataSnapshot（ADR-0030）：preview 取无前缀键、verify 取 verify: 键并去前缀；超 256KB 退化为空', () => {
+    const all = {
+      'todo.tasks': '[1]',
+      'theme': 'dark',
+      'verify:todo.tasks': '[2]',
+      'verify:count': '3',
+    }
+    expect(appDataSnapshot(all, 'preview')).toEqual({ 'todo.tasks': '[1]', theme: 'dark' })
+    expect(appDataSnapshot(all, 'verify')).toEqual({ 'todo.tasks': '[2]', count: '3' })
+
+    const big: Record<string, string> = { k: 'x'.repeat(256 * 1024) }
+    expect(appDataSnapshot(big, 'preview')).toEqual({})
+  })
+
+  it('readArtifactHtml 注入的快照随模式走（ADR-0030）', async () => {
+    const { store, config } = await makeStore()
+    const { platform } = await makePlatform(store, config)
+    const p = await platform.createProject({ text: '第一句', mode: 'build', ip: 'ip' })
+    await store.update(p.id, (proj) => {
+      proj.versions.push({
+        id: 'ver1',
+        number: 1,
+        title: 'v1',
+        createdAt: 't',
+        source: 'model',
+        artifactRef: 'v:ver1',
+        sizeBytes: 1,
+      })
+    })
+    await store.writeArtifact('v:ver1', '<html><head></head><body>hi</body></html>')
+    await platform.setAppData(p.id, 'todo.tasks', '["preview-only"]')
+    await platform.setAppData(p.id, 'verify:todo.tasks', '["verify-only"]')
+
+    const preview = await platform.readArtifactHtml(p.id, 'v:ver1', 'preview')
+    const verify = await platform.readArtifactHtml(p.id, 'v:ver1', 'verify')
+    expect(preview?.html).toContain('window.__ATOMS_DATA__={"todo.tasks":"[\\"preview-only\\"]"}')
+    expect(preview?.html).not.toContain('verify-only')
+    expect(verify?.html).toContain('window.__ATOMS_DATA__={"todo.tasks":"[\\"verify-only\\"]"}')
+    expect(verify?.html).not.toContain('preview-only')
+  })
+
+  it('react 多文件产物：readArtifactHtml 装配出带注册表与 vendored React 的页面，运行时照常注入（ADR-0031）', async () => {
+    const { store, config } = await makeStore()
+    const { platform } = await makePlatform(store, config)
+    const p = await platform.createProject({ text: '第一句', mode: 'build', ip: 'ip' })
+    await store.update(p.id, (proj) => {
+      proj.versions.push({
+        id: 'ver1',
+        number: 1,
+        title: 'v1',
+        createdAt: 't',
+        source: 'model',
+        artifactRef: 'v:ver1',
+        sizeBytes: 1,
+      })
+    })
+    await store.writeArtifact(
+      'v:ver1',
+      serializeReactArtifact({
+        'index.html': '<!doctype html><html><head></head><body><div id="root"></div></body></html>',
+        'src/main.jsx': "import { createRoot } from 'react-dom/client';\nimport App from './App';\ncreateRoot(document.getElementById('root')).render(<App />);",
+        'src/App.jsx': "import React from 'react';\nexport default function App(){ return <button data-test='inc'>0</button> }",
+      }),
+    )
+    const found = await platform.readArtifactHtml(p.id, 'v:ver1', 'preview')
+    expect(found?.html).toContain('__atomsDefine("src/main.jsx"')
+    expect(found?.html).toContain('window.ReactDOM')
+    expect(found?.html).toContain('window.__ATOMS_BOOT__')
+    expect(found?.html).toContain('data-test')
   })
 })
 

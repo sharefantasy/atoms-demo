@@ -20,7 +20,8 @@ test('沙箱响应头与 iframe 属性', async ({ page, request }) => {
   const csp = res.headers()['content-security-policy'] ?? ''
   expect(csp.split(/\s+/), `Content-Security-Policy 应为 sandbox ${PERMISSIONS}，实际是：${csp}`).toEqual(['sandbox', ...PERMISSIONS.split(' ')])
   const html = await res.text()
-  expect(html).toContain('<!DOCTYPE html>')
+  // HTML 的 doctype 大小写不敏感（React 工程的 index.html 常写小写，ADR-0031）
+  expect(html.toLowerCase()).toContain('<!doctype html>')
 
   // 工作区里可见的预览 iframe：sandbox 恰为同一组权限
   await openWorkspace(page, id)

@@ -38,18 +38,19 @@ const abortableSleep = (ms: number, signal: AbortSignal) =>
 
 type Responses = Partial<Record<PromptKind, Reply>>
 
-// 实测（2026-12-17）：提示词里写了不要用 localStorage，模型仍然会写；构建层检查拦下后修法是机械的
+// 实测（2026-12-17）模型会写浏览器存储；ADR-0030 后 localStorage 合法，垫片只垫它——
+// sessionStorage 仍然没有、仍然被构建层检查拦下，修法是机械的：换成 localStorage。
 const STORAGE_HTML = GOOD_HTML.replace(
   '<script>const x = 1</script>',
-  "<script>const x = JSON.parse(localStorage.getItem('k') || '[]')</script>",
+  "<script>const x = JSON.parse(sessionStorage.getItem('k') || '[]')</script>",
 )
 const FIX_STORAGE_PATCH = JSON.stringify({
-  patch: [{ find: "JSON.parse(localStorage.getItem('k') || '[]')", replace: "JSON.parse('[]')" }],
+  patch: [{ find: "JSON.parse(sessionStorage.getItem('k') || '[]')", replace: "JSON.parse('[]')" }],
 })
 // 带一段可以原样替换的注释：补丁每次都命中，却什么都没修——检查会一直不通过
 const KEEP_HTML = STORAGE_HTML.replace('<body data-test="app">', '<body data-test="app"><!-- keep -->')
 const KEEP_PATCH = JSON.stringify({
-  diagnosis: '代码直接读了 localStorage，没有走存储桥',
+  diagnosis: '代码直接读了 sessionStorage，沙箱里没有实现',
   patch: [{ find: '<!-- keep -->', replace: '<!-- keep -->' }],
 })
 
@@ -316,7 +317,7 @@ describe('流水线：跟进消息（ADR-0014）', () => {
 })
 
 describe('流水线：构建层检查不通过时自动修复一次（ADR-0021）', () => {
-  // 实测（2026-12-17）：提示词里写了不要用 localStorage，模型仍然会写；构建层检查拦下后修法是机械的
+  // 实测（2026-12-17）模型会写浏览器存储；localStorage 已由平台垫实现（ADR-0030），夹具用被拦的 sessionStorage
   const kinds = (p: { cards: { kind: string; status?: string }[] }) => p.cards.map((c) => `${c.kind}${c.status === 'failed' ? '(failed)' : ''}`)
 
   it('首次生成：检查不通过 → 出"自动修复"卡片 → 再查通过 → Version 1 里是修好的内容', async () => {
@@ -335,11 +336,11 @@ describe('流水线：构建层检查不通过时自动修复一次（ADR-0021�
     // 前三张活动卡片是初始化、计划、写代码；第四张是自动修复
     const repairCard = p?.cards.filter((c) => c.kind === 'activity')[3]
     expect(repairCard?.title).toBe('自动修复')
-    expect(repairCard?.items.join(' ')).toContain('数据经存储桥存取')
+    expect(repairCard?.items.join(' ')).toContain('数据存取可用')
     const checks = p?.cards.filter((c) => c.kind === 'buildCheck')
     expect(checks?.[1]?.status).toBe('done')
     const html = await store.readArtifact(`v:${p?.versions[0]?.id}`)
-    expect(html).not.toContain('localStorage')
+    expect(html).not.toContain('sessionStorage')
     expect(gw.callsOf.code).toBe(1)
     expect(gw.callsOf.repair).toBe(1)
   })
@@ -354,7 +355,7 @@ describe('流水线：构建层检查不通过时自动修复一次（ADR-0021�
     const p = await store.get(projectId)
     expect(p?.versions).toHaveLength(0)
     expect(p?.drafts[0]?.reason).toBe('buildCheck')
-    expect(p?.drafts[0]?.failedItems.join(' ')).toContain('数据经存储桥存取')
+    expect(p?.drafts[0]?.failedItems.join(' ')).toContain('数据存取可用')
     expect(p?.cards.filter((c) => c.kind === 'buildCheck')).toHaveLength(1)
     expect(gw.callsOf.repair).toBe(1)
   })
@@ -372,7 +373,7 @@ describe('流水线：构建层检查不通过时自动修复一次（ADR-0021�
     const repairs = p?.cards.filter((c) => c.kind === 'activity' && c.title?.startsWith('自动修复')) ?? []
     expect(repairs.map((c) => c.title)).toEqual(['自动修复', '自动修复（第 2 次）', '自动修复（第 3 次）'])
     // 判断写在那张卡片上，不只写"修一次"
-    expect(repairs[0]?.items.join(' ')).toContain('判断：代码直接读了 localStorage，没有走存储桥')
+    expect(repairs[0]?.items.join(' ')).toContain('判断：代码直接读了 sessionStorage，沙箱里没有实现')
     expect(gw.callsOf.repair).toBe(3)
   })
 
@@ -396,7 +397,7 @@ describe('流水线：构建层检查不通过时自动修复一次（ADR-0021�
     await settled
     const p = await store.get(projectId)
     expect(p?.drafts[0]?.reason).toBe('buildCheck')
-    expect(p?.drafts[0]?.failedItems.join(' ')).toContain('数据经存储桥存取')
+    expect(p?.drafts[0]?.failedItems.join(' ')).toContain('数据存取可用')
   })
 
   it('追加修改：补丁漏了验证项要用的定位名 → 自动修复补上 → Version 2', async () => {
@@ -606,7 +607,7 @@ describe('流水线：不通过时先判断再恢复（ADR-0029）', () => {
     }
     const repair = JSON.stringify({
       diagnosis: 'c1 的验证项断言了一个必然存在的元素不出现，是验证项写错了',
-      patch: [{ find: "JSON.parse(localStorage.getItem('k') || '[]')", replace: "JSON.parse('[]')" }],
+      patch: [{ find: "JSON.parse(sessionStorage.getItem('k') || '[]')", replace: "JSON.parse('[]')" }],
       verification: revised,
     })
     const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: STORAGE_HTML, repair })
@@ -636,7 +637,7 @@ describe('流水线：不通过时先判断再恢复（ADR-0029）', () => {
     }
     const repair = JSON.stringify({
       diagnosis: '验证项写错了',
-      patch: [{ find: "JSON.parse(localStorage.getItem('k') || '[]')", replace: "JSON.parse('[]')" }],
+      patch: [{ find: "JSON.parse(sessionStorage.getItem('k') || '[]')", replace: "JSON.parse('[]')" }],
       verification: tampered,
     })
     const { store, pipeline, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: STORAGE_HTML, repair })
@@ -1439,5 +1440,78 @@ describe('流水线：守卫', () => {
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     await expect(pipeline.submitVerification(projectId, { runId: 'nope', rendered: true, errors: [], results: [] })).rejects.toThrow()
     void store
+  })
+})
+
+describe('流水线：react 多文件工程（ADR-0031）', () => {
+  const REACT_FILES_JSON = JSON.stringify({
+    files: [
+      { path: 'index.html', content: '<!doctype html>\n<html>\n<head><meta charset="utf-8"><title>t</title></head>\n<body><div id="root"></div></body>\n</html>' },
+      { path: 'src/main.jsx', content: "import React from 'react';\nimport { createRoot } from 'react-dom/client';\nimport App from './App';\ncreateRoot(document.getElementById('root')).render(<App />);" },
+      { path: 'src/App.jsx', content: "import React from 'react';\nexport default function App(){ return <div data-test='app'><span data-test='out'>v</span></div> }" },
+    ],
+  })
+
+  it('首次生成：模型回 JSON 文件清单 → 落库为 react 产物，卡片按文件数汇报，预览读出来是装配后的 HTML', async () => {
+    const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: REACT_FILES_JSON })
+    const { projectId } = await startRun(store, { text: '做一个 React 计数器', mode: 'build', kind: 'first' })
+    const settled = tracker.waitNext()
+    const done = pipeline.start(projectId)
+    await waitFor(async () => (await store.get(projectId))?.run?.waitingFor === 'verification')
+    await submitVerification(store, pipeline, projectId, ALL_PASS)
+    await settled
+    await done
+    const p = await store.get(projectId)
+    expect(p?.versions).toHaveLength(1)
+    const raw = await store.readArtifact(`v:${p?.versions[0]?.id}`)
+    expect(raw?.startsWith('{"kind":"react"')).toBe(true)
+    // 生成卡片按 react 工程汇报
+    const genCard = p?.cards.filter((c) => c.kind === 'activity').find((c) => c.items.join(' ').includes('React 工程'))
+    expect(genCard).toBeTruthy()
+    expect(gw.callsOf.code).toBe(1)
+  })
+
+  it('跟进补丁带 path：精确改到指定文件 → Version 2；命中不了按原方式进草稿', async () => {
+    const CHANGE_JSON = JSON.stringify({
+      kind: 'change',
+      summary: '加一个标题',
+      changes: ['App.jsx 里加 h1'],
+      criteria: ['页面显示标题'],
+      verification: { checks: [{ criterion: 'c1', kind: 'interaction', steps: [{ type: 'expect', selector: '[data-test=app]' }] }] },
+    })
+    const PATCH_JSON = JSON.stringify({
+      patch: [{ path: 'src/App.jsx', find: "return <div data-test='app'><span data-test='out'>v</span></div>", replace: "return <div data-test='app'><h1>标题</h1><span data-test='out'>v</span></div>" }],
+    })
+    const { store, pipeline, tracker } = await setup({
+      spec: SPEC_JSON,
+      plan: PLAN_JSON,
+      code: REACT_FILES_JSON,
+      editDecide: CHANGE_JSON,
+      patch: PATCH_JSON,
+    })
+    const { projectId } = await startRun(store, { text: '做一个 React 计数器', mode: 'build', kind: 'first' })
+    let settled = tracker.waitNext()
+    const done1 = pipeline.start(projectId)
+    await waitFor(async () => (await store.get(projectId))?.run?.waitingFor === 'verification')
+    await submitVerification(store, pipeline, projectId, ALL_PASS)
+    await settled
+    await done1
+
+    await addRun(store, projectId, { text: '加一个标题', mode: 'build', kind: 'edit' })
+    settled = tracker.waitNext()
+    const done2 = pipeline.start(projectId)
+    await waitFor(async () => (await store.get(projectId))?.run?.waitingFor === 'verification')
+    await submitVerification(store, pipeline, projectId, ALL_PASS)
+    await settled
+    await done2
+
+    const p = await store.get(projectId)
+    expect(p?.versions).toHaveLength(2)
+    const raw = await store.readArtifact(`v:${p?.versions[1]?.id}`)
+    const parsed = JSON.parse(raw ?? '')
+    expect(parsed.files['src/App.jsx']).toContain('<h1>标题</h1>')
+    expect(parsed.files['src/App.jsx']).not.toContain("return <div data-test='app'><span")
+    // 其余文件原样（只改要改的）
+    expect(parsed.files['src/main.jsx']).toContain("createRoot")
   })
 })

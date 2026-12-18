@@ -10,8 +10,9 @@ test('草稿卡片说清原因与操作；第二次进草稿提示换个说法�
   const id = projectIdFromUrl(page.url())
   await expect(page.getByText(/第 \d\/8 步/).first()).toBeVisible({ timeout: 30_000 })
 
-  // 第一次停止：与 e2e-03 同样的时机——构建走完第 5 步再停，草稿能带出预览
-  await pollProject(request, id, (p) => p.run !== null && (p.run.step >= 6 || p.run.waitingFor === 'verification'))
+  // 第一次停止：与 e2e-03 同样的时机——构建走完第 5 步再停，草稿能带出预览。
+  // 必须等到验证卡片已经出现再停（React 场景下步骤推进比卡片的落库更快，只看步数会停在卡片出现之前）
+  await pollProject(request, id, (p) => p.run !== null && (p.run.step >= 6 || p.run.waitingFor === 'verification') && p.cards.some((c) => c.kind === 'verification'))
   await page.getByRole('button', { name: '停止' }).click()
   const first = await pollProject(request, id, (p) => p.run === null && p.drafts.length >= 1, 30_000)
   expect(first.drafts[0].reason).toBe('stopped')

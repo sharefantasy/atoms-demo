@@ -3,6 +3,7 @@
 
 import type { Source } from '../../shared/types/platform'
 import type { BriefInput, BriefOut, Brain, CodeInput, CodeOut, EditInput, EditOut, PerspectiveInput, PerspectiveOut, PlanInput, PlanOut, RepairInput, RepairOut, SpecInput, SpecOut } from './brain'
+import { serializeReactArtifact } from './artifact-files'
 import { DemoLimitationError } from './brain'
 
 export type DemoScenarioModule = typeof import('./demo/scenarios')
@@ -30,6 +31,12 @@ export function fallbackScenario(mod: DemoScenarioModule) {
 export interface ResolvedScenario {
   scenario: DemoScenarioModule['scenarios'][number]
   fallback: boolean
+}
+
+/** 场景产物字符串：react 场景序列化成文件清单（ADR-0031），单文件场景取 index.html。 */
+function demoArtifactOf(scenario: { files: Record<string, string>; react?: boolean }, race: { files: Record<string, string> } | null): string {
+  if (race) return scenario.react ? serializeReactArtifact(race.files) : race.files['index.html']!
+  return scenario.react ? serializeReactArtifact(scenario.files) : scenario.files['index.html']!
 }
 
 export async function createDemoBrain(): Promise<Brain | null> {
@@ -76,6 +83,7 @@ export async function createDemoBrain(): Promise<Brain | null> {
       return out
     },
 
+
     async plan(input: PlanInput): Promise<PlanOut> {
       const { scenario } = resolve(input.text)
       const plan =
@@ -86,9 +94,8 @@ export async function createDemoBrain(): Promise<Brain | null> {
     async code(input: CodeInput): Promise<CodeOut> {
       const { scenario } = resolve(input.text)
       const race = input.raceLane === 1 && scenario.race ? scenario.race : null
-      const file = race ? race.files['index.html'] : scenario.files['index.html']
       return {
-        html: file,
+        html: demoArtifactOf(scenario, race),
         truncated: false,
         buildSteps: race ? race.buildSteps[input.language] : scenario.buildSteps[input.language],
         report: race ? race.report[input.language] : scenario.report[input.language],
@@ -116,7 +123,7 @@ export async function createDemoBrain(): Promise<Brain | null> {
       const hit = mod!.matchPatch(scenario, input.text)
       if (hit) return { patch: hit.patch }
       return {
-        html: scenario.files['index.html'],
+        html: demoArtifactOf(scenario, null),
         truncated: false,
         buildSteps: scenario.buildSteps[input.language],
         report: scenario.report[input.language],

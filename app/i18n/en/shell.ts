@@ -87,7 +87,7 @@ export default {
   'shell.restoreBusy': 'A run is in progress. Restore after it finishes.',
   'shell.export': 'Export',
   'shell.exportTitle': 'Export this version?',
-  'shell.exportBody': 'This version and the current data will be packed into one HTML file that works offline. The data is a snapshot of right now.',
+  'shell.exportBody': 'This version and the current data will be packed for download: a single-file app becomes an offline HTML file, a React project becomes a zip that runs with npm install. The data is a snapshot of right now.',
   'shell.error.restoreBusy': 'A run is in progress. Restore after it finishes.',
 
   // Overlays

@@ -8,8 +8,10 @@ import { examples, matchPatch, matchScenario, scenarios } from '../../server/age
 import type { Scenario } from '../../server/agent/demo/scenarios'
 import { habitHtml } from '../../server/agent/demo/artifacts/habit'
 import { pomodoroHtml } from '../../server/agent/demo/artifacts/pomodoro'
-import { todoHtml, todoRaceHtml } from '../../server/agent/demo/artifacts/todo'
-import { applyPatches } from '../../server/agent/patch'
+import { todoReactFiles, todoReactRaceFiles } from '../../server/agent/demo/artifacts/todo'
+import { applyArtifactPatches } from '../../server/agent/patch'
+import { parseReactArtifact, reactArtifactBytes, reactFilesText, serializeReactArtifact } from '../../server/agent/artifact-files'
+import { assembleReactHtml } from '../../server/agent/react-assemble'
 import { allPassed, runBuildCheck } from '../../server/agent/build-check'
 import { dataTestNames } from '../../server/agent/selectors'
 
@@ -32,11 +34,22 @@ function countOccurrences(haystack: string, needle: string): number {
   return n
 }
 
-/** 应用一组补丁；断言每条恰好命中一次（errors 为空）。 */
+/** 场景产物字符串：react 场景序列化成清单（与演示大脑同一口径，ADR-0031），单文件场景取 index.html。 */
+function artifactString(files: Record<string, string>, react?: boolean): string {
+  return react ? serializeReactArtifact(files) : files['index.html']!
+}
+
+/** 应用一组补丁（两种产物统一入口）；断言每条恰好命中一次（errors 为空）。 */
 function appliedHtml(html: string, patch: PatchEntry[]): string {
-  const res = applyPatches(html, patch) as { html: string; errors: string[] }
+  const res = applyArtifactPatches(html, patch) as { html: string; errors: string[] }
   expect(res.errors).toEqual([])
   return res.html
+}
+
+/** 产物文本：react 取拼接文本，单文件取原文——外部资源/存储/data-test 的检查都作用于此。 */
+function artifactText(html: string): string {
+  const react = parseReactArtifact(html)
+  return react ? reactFilesText(react.files) : html
 }
 
 function nonEmptyStrings(list: string[]): boolean {
@@ -45,12 +58,14 @@ function nonEmptyStrings(list: string[]): boolean {
 
 /** 生成物要过构建层检查；带上验证项时，验证项用到的定位名都要在代码里（ADR-0020）。 */
 function checkArtifact(html: string, verification?: VerificationPlan): void {
+  const react = parseReactArtifact(html)
   const res = runBuildCheck({
-    html,
+    html: react ? reactFilesText(react.files) : html,
+    files: react ? react.files : undefined,
     truncated: false,
     isPatch: false,
     patchErrors: [],
-    artifactBytes: Buffer.byteLength(html, 'utf8'),
+    artifactBytes: react ? reactArtifactBytes(react.files) : Buffer.byteLength(html, 'utf8'),
     requiredDataTests: dataTestNames(verification),
   })
   expect(allPassed(res), res.filter((c) => !c.passed).map((c) => c.id + ': ' + c.detail).join('; ')).toBe(true)
@@ -65,9 +80,9 @@ describe('场景记录的结构', () => {
     expect(scenarios[0]?.race).toBeDefined()
     expect(scenarios[1]?.race).toBeUndefined()
     expect(scenarios[2]?.race).toBeUndefined()
-    const raceHtml = scenarios[0]?.race?.files['index.html'] ?? ''
-    expect(raceHtml).not.toBe(todoHtml)
-    expect(raceHtml).toContain('var mem={}')
+    const raceApp = scenarios[0]?.race?.files['src/App.jsx'] ?? ''
+    expect(raceApp).not.toBe(todoReactFiles['src/App.jsx'])
+    expect(raceApp).toContain('只在内存里')
   })
 
   it('每个中英文字段非空', () => {
@@ -111,7 +126,9 @@ describe('场景记录的结构', () => {
         expect(nonEmptyStrings(report.unverified)).toBe(true)
 
         expect(Object.keys(s.files)).toContain('index.html')
-        expect(s.files['index.html'].length).toBeGreaterThan(2000)
+        // react 工程看全部文件合计；单文件场景看 index.html 本身
+        const bytes = s.react ? Object.values(s.files).reduce((sum, c) => sum + c.length, 0) : s.files['index.html']!.length
+        expect(bytes).toBeGreaterThan(2000)
       }
     }
   })
@@ -203,8 +220,8 @@ describe('匹配函数', () => {
 
 describe('生成物', () => {
   const allHtml = (): { name: string; html: string }[] => [
-    { name: 'todo', html: todoHtml },
-    { name: 'todo.race', html: todoRaceHtml },
+    { name: 'todo', html: artifactString(todoReactFiles, true) },
+    { name: 'todo.race', html: artifactString(todoReactRaceFiles, true) },
     { name: 'pomodoro', html: pomodoroHtml },
     { name: 'habit', html: habitHtml },
   ]
@@ -215,24 +232,31 @@ describe('生成物', () => {
 
   it('记录的验证项用到的定位名，都在对应的生成物里', () => {
     for (const s of scenarios) {
-      checkArtifact(s.files['index.html']!, s.verification)
-      if (s.race) checkArtifact(s.race.files['index.html']!, s.verification)
+      checkArtifact(artifactString(s.files, s.react), s.verification)
+      if (s.race) checkArtifact(artifactString(s.race.files, s.react), s.verification)
     }
   })
 
   it('没有反引号、模板插值或外部 URL', () => {
     for (const { name, html } of allHtml()) {
-      expect(html.includes('`'), name).toBe(false)
-      expect(html.includes('${'), name).toBe(false)
-      expect(/https?:\/\//.test(html), name).toBe(false)
-      expect(/<script\s+src/i.test(html), name).toBe(false)
-      expect(/<link\s+href/i.test(html), name).toBe(false)
-      expect(html.includes('//cdn'), name).toBe(false)
+      const text = artifactText(html)
+      expect(text.includes('`'), name).toBe(false)
+      expect(text.includes('${'), name).toBe(false)
+      expect(/https?:\/\//.test(text), name).toBe(false)
+      expect(/<script\s+src=/i.test(artifactText(html)), name).toBe(false)
+      expect(/<link\s+href/i.test(text), name).toBe(false)
+      expect(text.includes('//cdn'), name).toBe(false)
     }
   })
 
-  it('内联脚本能通过编译检查（只编译，不运行）', () => {
+  it('脚本能通过编译检查（只编译/变换，不运行）', () => {
     for (const { name, html } of allHtml()) {
+      const react = parseReactArtifact(html)
+      if (react) {
+        // react 工程：装配器逐文件过 sucrase，errors 为空即全部可编译（ADR-0031）
+        expect(assembleReactHtml(react).errors, name).toEqual([])
+        continue
+      }
       const blocks = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1] ?? '')
       expect(blocks.length, name).toBeGreaterThanOrEqual(1)
       for (const body of blocks) expect(() => new Script(body)).not.toThrow()
@@ -240,16 +264,16 @@ describe('生成物', () => {
   })
 
   it('可交互元素都带 data-test', () => {
-    const hasDataTest = (html: string, name: string): boolean =>
-      html.includes(`data-test='${name}'`) || html.includes(`'data-test','${name}'`)
-    const wanted: Record<string, { html: string; names: string[] }> = {
-      todo: { html: todoHtml, names: ['input', 'add', 'task', 'toggle', 'delete', 'clear-samples'] },
-      pomodoro: { html: pomodoroHtml, names: ['time', 'status', 'start', 'pause', 'reset', 'complete', 'count', 'clear-samples'] },
-      habit: { html: habitHtml, names: ['input', 'add', 'habit', 'check', 'streak', 'clear-samples'] },
+    const hasDataTest = (text: string, name: string): boolean =>
+      text.includes(`data-test='${name}'`) || text.includes(`data-test=\"${name}\"`) || text.includes(`'data-test','${name}'`)
+    const wanted: Record<string, { text: string; names: string[] }> = {
+      todo: { text: reactFilesText(todoReactFiles), names: ['input', 'add', 'task', 'toggle', 'delete', 'clear-samples'] },
+      pomodoro: { text: pomodoroHtml, names: ['time', 'status', 'start', 'pause', 'reset', 'complete', 'count', 'clear-samples'] },
+      habit: { text: habitHtml, names: ['input', 'add', 'habit', 'check', 'streak', 'clear-samples'] },
     }
     for (const key of Object.keys(wanted)) {
-      const { html, names } = wanted[key]!
-      for (const name of names) expect(hasDataTest(html, name), key + ':' + name).toBe(true)
+      const { text, names } = wanted[key]!
+      for (const name of names) expect(hasDataTest(text, name), key + ':' + name).toBe(true)
     }
   })
 })
@@ -257,10 +281,11 @@ describe('生成物', () => {
 describe('补丁', () => {
   it('每条 find 在当前产物里恰好出现一次', () => {
     for (const s of scenarios) {
-      let current = s.files['index.html']
+      let current = artifactString(s.files, s.react)
       for (const p of s.patches) {
+        const text = artifactText(current)
         for (const entry of p.patch) {
-          expect(countOccurrences(current, entry.find), s.id + ' → ' + entry.find.slice(0, 50)).toBe(1)
+          expect(countOccurrences(text, entry.find), s.id + ' → ' + entry.find.slice(0, 50)).toBe(1)
         }
         current = appliedHtml(current, p.patch)
       }
@@ -269,11 +294,12 @@ describe('补丁', () => {
 
   it('补丁后的产物通过构建层检查，且摘要与 expected 对齐', () => {
     for (const s of scenarios) {
-      let current = s.files['index.html']
+      let current = artifactString(s.files, s.react)
       for (const p of s.patches) {
         current = appliedHtml(current, p.patch)
-        expect(current.includes('`'), s.id).toBe(false)
-        expect(current.includes('${'), s.id).toBe(false)
+        const text = artifactText(current)
+        expect(text.includes('`'), s.id).toBe(false)
+        expect(text.includes('${'), s.id).toBe(false)
         checkArtifact(current, p.verification)
         expect(sha256Of(current)).toBe(p.expected.artifactSha256)
       }
@@ -281,10 +307,10 @@ describe('补丁', () => {
   })
 
   it('补丁后的产物新增了完成标准对应的元素', () => {
-    const patchedTodo = appliedHtml(todoHtml, scenarios[0]!.patches[0]!.patch)
-    expect(patchedTodo).toContain("data-test='filter-all'")
-    expect(patchedTodo).toContain("data-test='filter-active'")
-    expect(patchedTodo).toContain("data-test='filter-done'")
+    const patchedTodo = appliedHtml(artifactString(todoReactFiles, true), scenarios[0]!.patches[0]!.patch)
+    expect(artifactText(patchedTodo)).toContain('data-test="filter-all"')
+    expect(artifactText(patchedTodo)).toContain('data-test="filter-active"')
+    expect(artifactText(patchedTodo)).toContain('data-test="filter-done"')
 
     const patchedPomodoro = appliedHtml(pomodoroHtml, scenarios[1]!.patches[0]!.patch)
     expect(patchedPomodoro).toContain("data-test='duration-15'")

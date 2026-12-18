@@ -29,6 +29,7 @@ import type { TeamRole } from '../../shared/team'
 import type { Store } from '../platform/store'
 import type { Config } from '../config'
 import { allPassed, runBuildCheck } from './build-check'
+import { parseReactArtifact, promptViewOfArtifact, reactArtifactBytes, reactFilesText } from './artifact-files'
 import { dataTestNames } from './selectors'
 import type { Brain, BriefOut, BuildStepText, CallBudget, RepairOut, SpecOut } from './brain'
 import {
@@ -43,7 +44,7 @@ import { createDemoBrain, loadDemoScenarios } from './brain-demo'
 import { CallAbortedError, ModelError } from './model/errors'
 import type { CallHooks, ModelGateway } from './model/gateway'
 import { labels } from './labels'
-import { applyPatches, type PatchEntry } from './patch'
+import { applyArtifactPatches, type PatchEntry } from './patch'
 import { seedPresets as seedPresetsInto } from './presets'
 import { revisedVerificationPlan } from './verification-revision'
 
@@ -186,6 +187,13 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
   const random = deps.random ?? Math.random
   const iso = () => new Date(now()).toISOString()
   const t = (lang: Language) => labels(lang)
+  /** 生成卡片上的一行体积说明：react 工程按文件数 + 合计字节（ADR-0031），旧产物按单文件字节。 */
+  const codeSizeItem = (lang: Language, html: string): string => {
+    const react = parseReactArtifact(html)
+    return react
+      ? t(lang).genCodeReactItem(Object.keys(react.files).length, reactArtifactBytes(react.files))
+      : t(lang).genCodeItem(Buffer.byteLength(html, 'utf8'))
+  }
 
   const modelBrain = createModelBrain(deps.gateway, config)
   let demoBrainPromise: Promise<Brain | null> | null = null
@@ -869,7 +877,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
       const specForEdit = ctx.reuse.spec ?? specOf((await store.get(ctx.projectId))!)
       const out = await ctx.brain.edit({
         text: ctx.messageText,
-        currentHtml: base,
+        currentHtml: base === null ? null : promptViewOfArtifact(base),
         spec: specForEdit,
         language: ctx.lang,
         signal: ctx.signal,
@@ -1157,7 +1165,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
       let patchCount: number
       if (isFollowUp) {
         // 补丁已随第 2 步的判定一起拿到，不再调用模型
-        const result = applyPatches(base ?? '', ctx.change?.patch ?? [])
+        const result = applyArtifactPatches(base ?? '', ctx.change?.patch ?? [])
         applied = { html: result.html, errors: result.errors }
         patchCount = ctx.change?.patch.length ?? 0
       } else {
@@ -1166,7 +1174,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
           spec: ctx.spec,
           plan: ctx.plan,
           verification: ctx.verification,
-          currentHtml: base,
+          currentHtml: base === null ? null : promptViewOfArtifact(base),
           failedItems: ctx.reuse.failedItems,
           language: ctx.lang,
           signal: ctx.signal,
@@ -1174,7 +1182,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
           budget: ctx.budget,
         })
         if ('patch' in out) {
-          const result = applyPatches(base ?? '', out.patch)
+          const result = applyArtifactPatches(base ?? '', out.patch)
           applied = { html: result.html, errors: result.errors }
           patchCount = out.patch.length
           diagnosis = out.diagnosis ?? null
@@ -1208,7 +1216,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
             ctx.change?.summary ?? '',
             [
               ...(diagnosis ? [t(ctx.lang).diagnosisItem(diagnosis)] : []),
-              patchCount > 0 ? t(ctx.lang).patchItem(patchCount) : t(ctx.lang).genCodeItem(Buffer.byteLength(html, 'utf8')),
+              patchCount > 0 ? t(ctx.lang).patchItem(patchCount) : codeSizeItem(ctx.lang, html),
             ],
           ),
         )
@@ -1241,7 +1249,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
         await addCard(
           ctx.projectId,
           activityCard(ctx, t(ctx.lang).genCode, t(ctx.lang).stepActivity(4, t(ctx.lang).genCode), [
-            t(ctx.lang).genCodeItem(Buffer.byteLength(html, 'utf8')),
+            codeSizeItem(ctx.lang, html),
           ]),
         )
       }
@@ -1258,13 +1266,16 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
   /** 跑构建层检查并把结果记成卡片。 */
   async function recordBuildCheck(ctx: RunContext): Promise<CheckItem[]> {
     const html = ctx.html ?? ''
+    // react 多文件产物：清单解析成功才到检查；正则类项目作用在拼接文本上，体积按文件合计（ADR-0031）
+    const react = parseReactArtifact(html)
     const items = runBuildCheck(
       {
-        html,
+        html: react ? reactFilesText(react.files) : html,
+        files: react ? react.files : undefined,
         truncated: ctx.truncated,
         isPatch: ctx.appliedPatchCount !== null,
         patchErrors: ctx.patchErrors,
-        artifactBytes: Buffer.byteLength(html, 'utf8'),
+        artifactBytes: react ? reactArtifactBytes(react.files) : Buffer.byteLength(html, 'utf8'),
         requiredDataTests: dataTestNames(ctx.verification),
       },
       ctx.lang,
@@ -1313,7 +1324,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
         spec: ctx.spec,
         plan: ctx.plan,
         verification: ctx.verification,
-        currentHtml: ctx.html,
+        currentHtml: promptViewOfArtifact(ctx.html),
         failedItems,
         language: ctx.lang,
         signal: ctx.signal,
@@ -1327,7 +1338,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
     }
     let html: string
     if ('patch' in out) {
-      const result = applyPatches(ctx.html, out.patch)
+      const result = applyArtifactPatches(ctx.html, out.patch)
       if (result.errors.length > 0) return 'failed'
       html = result.html
       ctx.appliedPatchCount = (ctx.appliedPatchCount ?? 0) + out.patch.length
@@ -2134,7 +2145,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
         {
           title: t(ctx.lang).genCode,
           detail: t(ctx.lang).stepActivity(4, t(ctx.lang).genCode),
-          items: [t(ctx.lang).genCodeItem(Buffer.byteLength(out.html, 'utf8'))],
+          items: [codeSizeItem(ctx.lang, out.html)],
         },
       ]
     for (const step of steps) {
@@ -2293,7 +2304,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
     await addCard(ctx.projectId, activityCard(ctx, t(ctx.lang).initWorkspace, t(ctx.lang).initWorkspaceDetail, []))
     const out = await ctx.brain.edit({
       text: ctx.messageText,
-      currentHtml: base,
+      currentHtml: base === null ? null : promptViewOfArtifact(base),
       spec: ctx.reuse.spec ?? specOf((await store.get(ctx.projectId))!),
       language: ctx.lang,
       signal: ctx.signal,
@@ -2302,7 +2313,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
       raceLane: ctx.raceLane,
     })
     if (out.kind === 'question') throw new ContentError('编辑赛马的一路把修改判成了提问')
-    const result = applyPatches(base ?? '', out.patch)
+    const result = applyArtifactPatches(base ?? '', out.patch)
     ctx.change = { summary: out.summary, changes: out.changes, criteria: out.criteria, patch: out.patch }
     ctx.verification = out.verification
     ctx.html = result.html

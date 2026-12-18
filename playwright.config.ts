@@ -3,7 +3,7 @@ import { defineConfig, type Project as PWProject, type WebServerConfig } from '@
 // 端到端测试分三个项目，各自一个服务，互不干扰（用例清单见 docs/design/test-plan.md §2.2、§2.3）：
 //   demo   — 演示模式的主路径（e2e-01…e2e-12、e2e-14、e2e-16），端口 3100；
 //   limits — 上限与超限说明（e2e-13），端口 3101，每小时生成次数与队列长度都调小；
-//   model  — 假上游的真实模型通道（e2e-15），端口 3102，假上游在 3199。
+//   model  — 假上游的真实模型通道（e2e-15、e2e-22），端口 3102，假上游在 3199。
 // 每次整套测试都从空的数据目录开始，这样 demo/limits 服务首次启动会生成三个预置示例项目。
 // 只跑其中一个项目时可以设 E2E_SERVERS=demo 跳过无关的服务，缺省全部启动。
 const baseURLs: Record<string, string> = {
@@ -42,14 +42,16 @@ if (want('model')) {
   // TEAM_DELIBERATION=false：假上游按"第几次调用"给剧本，还不认识简报与角色的提示词；
   // 这个项目里用例断言的是重试次数与调用次序，所以关掉研讨。开着研讨的演示模式在 demo 项目里覆盖
   webServers.push(
-    devServer('model', 3102, 'MODEL_API_KEY=test MODEL_BASE_URL=http://127.0.0.1:3199/v4 TEAM_DELIBERATION=false'),
+    // LIMIT_PROBE_CACHE_SECONDS=2：key-invalid 用例会把"Key 失效"的结论缓存住（设计如此，不拿死 Key 反复撞），
+    // 缓存期内的下一个用例会被判成演示模式；这里把缓存压到 2 秒，让 e2e-22 在它之后立刻能回到模型模式
+    devServer('model', 3102, 'MODEL_API_KEY=test MODEL_BASE_URL=http://127.0.0.1:3199/v4 TEAM_DELIBERATION=false LIMIT_PROBE_CACHE_SECONDS=2'),
   )
 }
 
 const projects: PWProject[] = [
   {
     name: 'demo',
-    testMatch: /e2e-(?:0[1-9]|1[0-2]|14|1[6-9]|2[0-9])-.+\.spec\.ts/,
+    testMatch: /e2e-(?:0[1-9]|1[0-2]|14|1[6-9]|2[01])-.+\.spec\.ts/,
     use: { baseURL: baseURLs.demo },
   },
   {
@@ -59,7 +61,7 @@ const projects: PWProject[] = [
   },
   {
     name: 'model',
-    testMatch: /e2e-15-.+\.spec\.ts/,
+    testMatch: /e2e-(?:15|22)-.+\.spec\.ts/,
     use: { baseURL: baseURLs.model },
   },
 ]

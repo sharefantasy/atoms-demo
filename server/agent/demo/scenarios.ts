@@ -15,7 +15,7 @@ import type {
   VerificationResult,
 } from '../../../shared/types/platform'
 import type { PerspectiveRole } from '../../../shared/team'
-import { todoHtml, todoRaceHtml } from './artifacts/todo'
+import { todoReactFiles, todoReactRaceFiles } from './artifacts/todo'
 import { pomodoroHtml } from './artifacts/pomodoro'
 import { habitHtml } from './artifacts/habit'
 
@@ -57,12 +57,14 @@ export interface Scenario {
   plan: L<PlanData>
   buildSteps: L<{ title: string; detail: string; items: string[] }[]>
   verification: VerificationPlan
-  files: { 'index.html': string }
+  files: Record<string, string>
+  /** react 多文件工程（ADR-0031）：files 是文件映射，演示大脑序列化成清单存库；单文件场景只有 index.html。 */
+  react?: boolean
   report: L<ReportData>
   expected: ExpectedResult
   patches: ScenarioPatch[]
   race?: {
-    files: { 'index.html': string }
+    files: Record<string, string>
     plan: L<PlanData>
     buildSteps: L<{ title: string; detail: string; items: string[] }[]>
     report: L<ReportData>
@@ -156,42 +158,72 @@ const todoFilterCheck: CriterionCheck = {
   ],
 }
 
-const todoFilterPatchList: { find: string; replace: string }[] = [
+const todoFilterPatchList: { path: string; find: string; replace: string }[] = [
   {
-    find: "<div class='filters' id='filters'></div>",
+    // App.jsx：加筛选状态
+    path: 'src/App.jsx',
+    find: "  const [text, setText] = useState('');",
     replace: [
-      "<div class='filters' id='filters'>",
-      "<button class='chip' data-test='filter-all' type='button'></button>",
-      "<button class='chip' data-test='filter-active' type='button'></button>",
-      "<button class='chip' data-test='filter-done' type='button'></button>",
-      '</div>',
+      "  const [text, setText] = useState('');",
+      "  const [filter, setFilter] = useState('all');",
     ].join('\n'),
   },
   {
-    find: "zh:{title:'待办清单',ph:'今天要做什么？',add:'添加',empty:'还没有任务，先添加一条',sampleHint:'含示例任务，可一键清空',clear:'清空示例',noSave:'当前环境没有存储接口，数据不会保存'},",
-    replace: "zh:{title:'待办清单',ph:'今天要做什么？',add:'添加',empty:'还没有任务，先添加一条',noneInFilter:'这一档里没有任务',filterAll:'全部',filterActive:'未完成',filterDone:'已完成',sampleHint:'含示例任务，可一键清空',clear:'清空示例',noSave:'当前环境没有存储接口，数据不会保存'},",
-  },
-  {
-    find: "en:{title:'Todo list',ph:'What needs doing?',add:'Add',empty:'No tasks yet. Add one above.',sampleHint:'Sample tasks included',clear:'Clear samples',noSave:'No storage bridge here, so data will not be saved.'}",
-    replace: "en:{title:'Todo list',ph:'What needs doing?',add:'Add',empty:'No tasks yet. Add one above.',noneInFilter:'Nothing in this view',filterAll:'All',filterActive:'Active',filterDone:'Done',sampleHint:'Sample tasks included',clear:'Clear samples',noSave:'No storage bridge here, so data will not be saved.'}",
-  },
-  {
-    find: "function render(){var box=document.getElementById('list');box.innerHTML='';if(items.length===0){var e=document.createElement('li');e.className='empty';e.textContent=T('empty');box.appendChild(e)}items.forEach(addRow);paintFoot()}",
+    // App.jsx：列表上方加一排筛选按钮
+    path: 'src/App.jsx',
+    find: '      <ul className="list" id="list">',
     replace: [
-      "var FILTERS=[['filter-all','filterAll','all'],['filter-active','filterActive','active'],['filter-done','filterDone','done']]",
-      "var filter='all'",
-      "function keep(t){return filter==='all'||(filter==='active'?!t.done:t.done)}",
-      "function render(){var box=document.getElementById('list');box.innerHTML='';var shown=items.filter(keep);if(shown.length===0){var e=document.createElement('li');e.className='empty';e.textContent=items.length===0?T('empty'):T('noneInFilter');box.appendChild(e)}shown.forEach(addRow);paintFoot()}",
-      "function paintFilters(){FILTERS.forEach(function(p){var b=document.querySelector('[data-test=\"'+p[0]+'\"]');if(!b)return;b.textContent=T(p[1]);b.className=filter===p[2]?'chip on':'chip'})}",
-      "FILTERS.forEach(function(p){var b=document.querySelector('[data-test=\"'+p[0]+'\"]');if(b)b.addEventListener('click',function(){filter=p[2];paintFilters();render()})})",
-      'paintFilters()',
+      '      <div className="filters" id="filters">',
+      "        <button className={filter === 'all' ? 'chip on' : 'chip'} data-test=\"filter-all\" type=\"button\" onClick={() => setFilter('all')}>{lang === 'zh' ? '全部' : 'All'}</button>",
+      "        <button className={filter === 'active' ? 'chip on' : 'chip'} data-test=\"filter-active\" type=\"button\" onClick={() => setFilter('active')}>{lang === 'zh' ? '未完成' : 'Active'}</button>",
+      "        <button className={filter === 'done' ? 'chip on' : 'chip'} data-test=\"filter-done\" type=\"button\" onClick={() => setFilter('done')}>{lang === 'zh' ? '已完成' : 'Done'}</button>",
+      '      </div>',
+      '      <ul className="list" id="list">',
+    ].join('\n'),
+  },
+  {
+    // App.jsx：渲染按筛选走；当前档没有任务时给一句说明
+    path: 'src/App.jsx',
+    find: [
+      '        {items.length === 0 && <li className="empty">{T(\'empty\')}</li>}',
+      '        {items.map((t) => (',
+    ].join('\n'),
+    replace: [
+      '        {(() => {',
+      "          const visible = items.filter((t) => filter === 'all' || (filter === 'active' ? !t.done : t.done));",
+      "          return <>",
+      "            {visible.length === 0 && <li className=\"empty\">{items.length === 0 ? T('empty') : (lang === 'zh' ? '这一档里没有任务' : 'Nothing in this view')}</li>}",
+      "            {visible.map((t) => (",
+    ].join('\n'),
+  },
+  {
+    // App.jsx：收尾括号跟上一步的展开配套
+    path: 'src/App.jsx',
+    find: [
+      '            onDelete={() => commit(items.filter((x) => x.id !== t.id))} />',
+      '        ))}',
+    ].join('\n'),
+    replace: [
+      '              onDelete={() => commit(items.filter((x) => x.id !== t.id))} />',
+      '            ))}',
+      '          </>;',
+      '        })()}',
+    ].join('\n'),
+  },
+  {
+    // styles.css：筛选按钮一排的样式
+    path: 'src/styles.css',
+    find: '.row button { padding: 10px 16px; border-radius: 8px; border: none; background: #5b5bd6; color: #fff; font-size: 15px; cursor: pointer; }',
+    replace: [
+      '.row button { padding: 10px 16px; border-radius: 8px; border: none; background: #5b5bd6; color: #fff; font-size: 15px; cursor: pointer; }',
+      '.filters { display: flex; gap: 8px; margin-bottom: 12px; }',
+      '.filters .chip { padding: 6px 14px; border-radius: 999px; border: 1px solid #3f3f48; background: transparent; color: #a1a1aa; cursor: pointer; font-size: 13px; }',
+      '.filters .chip.on { border-color: #5b5bd6; color: #e8e8ea; background: rgba(91, 91, 214, 0.15); }',
     ].join('\n'),
   },
 ]
 
-// 编辑赛马的第二路（ADR-0028）：同一句修改的另一个实现——空档说明的措辞不同、功能与验证项相同，
-// 两路都过时按生成物大小分高下（BR-9）；没有变体的场景两路相同，并列就不标"更好的一路"
-const todoFilterRacePatchList: { find: string; replace: string }[] = todoFilterPatchList.map((entry) =>
+const todoFilterRacePatchList: { path: string; find: string; replace: string }[] = todoFilterPatchList.map((entry) =>
   entry.replace.includes('这一档里没有任务')
     ? { ...entry, replace: entry.replace.replace('这一档里没有任务', '这一档是空的') }
     : entry,
@@ -228,7 +260,7 @@ const todoFilterPatch: ScenarioPatch = {
       unverified: ['The filter state is not persisted: a refresh goes back to "All"', 'Not done: counts per filter view'],
     },
   },
-  expected: expectedOf('487bfac49dd9c748427c7a8c8e46933115db534c59e4ee0f8ac0d153f8d5d283', todoFilterVerification),
+  expected: expectedOf('111dd1ada3909e627abef964c7d903eb2eec0bdb59e546d4735d3031a06b166e', todoFilterVerification),
 }
 
 function makeTodo(): Scenario {
@@ -248,7 +280,7 @@ function makeTodo(): Scenario {
           '每条任务可以勾选完成；完成后有明显的完成标记',
           '每条任务可以删除',
           '新任务插在列表最上面',
-          '数据经平台提供的存储接口保存；界面深色、简洁，中英文跟随浏览器语言',
+          '数据用 localStorage 保存（预览环境里有平台的垫实现）；界面深色、简洁，中英文跟随浏览器语言',
         ],
         criteria: ['添加一个任务后，列表里出现它', '勾选任务后标记为已完成', '删除任务后，它从列表里消失', '刷新后任务还在'],
         outOfScope: ['不做截止日期、提醒与标签', '不做多人协作与同步', '不做拖拽排序'],
@@ -281,7 +313,7 @@ function makeTodo(): Scenario {
             note: '第一眼最想看到的是刚记下的事；做完的与没做完的要分得清。',
           },
           engineer: {
-            point: '数据只经平台提供的存储接口保存，不要用浏览器自己的本地存储',
+            point: '数据用 localStorage 存，刷新后还在（预览环境里平台垫实现）',
             note: '最容易出错的是绕开平台接口自己存本地，换一个预览环境数据就没了。',
           },
           verifier: {
@@ -294,7 +326,7 @@ function makeTodo(): Scenario {
           dispositions: [
             { role: 'product', verdict: 'adopted', reason: '成了目标和"不做什么"的边界', into: '目标、不做什么' },
             { role: 'design', verdict: 'adopted', reason: '新任务在最上面、完成标记明显，都写成了要点', into: '要点 2、4' },
-            { role: 'engineer', verdict: 'adopted', reason: '存储方式定成平台提供的存储接口', into: '要点 5' },
+            { role: 'engineer', verdict: 'adopted', reason: '存储方式定成 localStorage，平台在沙箱里垫实现', into: '要点 5' },
             { role: 'verifier', verdict: 'adopted', reason: '刷新后还在，单独成了一条完成标准', into: '完成标准 4' },
           ],
         },
@@ -349,16 +381,16 @@ function makeTodo(): Scenario {
     },
     plan: {
       zh: {
-        summary: '单文件实现：一个输入行加一个任务列表，状态是一个任务数组，经存储桥读写，每次改动整表重绘。',
+        summary: 'React 多文件工程：App.jsx 管状态与输入行，TodoItem.jsx 是任务行，样式进 styles.css；任务数组用 localStorage 读写。',
         steps: [
-          { title: '初始化工作区', detail: '建立单文件骨架：深色样式、双语文案表、存储桥的空值兜底' },
+          { title: '初始化工作区', detail: '搭 React 工程骨架：index.html、main.jsx 入口与全局样式' },
           { title: '任务列表与增删勾选', detail: '输入行回车即添加，每条任务带勾选与删除按钮，新任务插在最上面' },
-          { title: '存储与示例数据', detail: '任务数组 JSON 序列化后经 window.atoms 读写；首次打开预置 4 条示例任务，带"清空示例"入口' },
+          { title: '存储与示例数据', detail: '任务数组 JSON 序列化后存 localStorage（平台垫实现，刷新后还在）；首次打开预置 4 条示例任务，带"清空示例"入口' },
         ],
         decisions: [
           { title: '数组整表重绘', reason: '几十条任务的重绘代价可以忽略，代码最短，行为可预期' },
           { title: '新任务插在最上面', reason: '刚输入的往往是接下来要做的，不用滚动就能看到' },
-          { title: '数据走存储桥而不是 localStorage', reason: '沙箱拿不到本地存储；平台按项目落库，刷新与换设备都不丢' },
+          { title: '数据走 localStorage', reason: '预览沙箱里平台垫了实现，按项目落库；代码写标准 API，将来搬进真工程不用改' },
         ],
         verification: [
           { criterion: '添加一个任务后，列表里出现它', how: '输入"买牛奶"并回车，列表出现这一条' },
@@ -370,9 +402,9 @@ function makeTodo(): Scenario {
       en: {
         summary: 'Single-file build: an input row plus a task list. State is one task array read and written through the storage bridge, re-rendered on every change.',
         steps: [
-          { title: 'Set up the workspace', detail: 'Single-file skeleton: dark styles, bilingual copy table, a fallback for the missing storage bridge' },
+          { title: 'Set up the workspace', detail: 'Single-file skeleton: dark styles, bilingual copy table, a fallback for missing storage' },
           { title: 'List with add, check and delete', detail: 'Enter adds from the input row; each task row has check and delete buttons; new tasks go on top' },
-          { title: 'Storage and sample data', detail: 'The array is JSON-serialized through window.atoms; first open seeds 4 sample tasks with a "Clear samples" entry' },
+          { title: 'Storage and sample data', detail: 'The array is JSON-serialized into localStorage (platform-shimmed; survives refresh); first open seeds 4 sample tasks with a "Clear samples" entry' },
         ],
         decisions: [
           { title: 'Re-render the whole list', reason: 'Redrawing dozens of rows costs nothing; shortest code, predictable behavior' },
@@ -391,8 +423,8 @@ function makeTodo(): Scenario {
       zh: [
         {
           title: '初始化工作区',
-          detail: '建立单文件应用的骨架',
-          items: ['深色底与系统字体的基础样式', '中英双语文案表，按浏览器语言取', '存储桥不存在时显示"数据不会保存"的提示，不报错'],
+          detail: '搭 React 工程的骨架',
+          items: ['index.html 与 src/main.jsx：挂载点与入口', '深色底与系统字体的全局样式', '中英双语文案表，按浏览器语言取'],
         },
         {
           title: '写代码：任务列表',
@@ -401,15 +433,15 @@ function makeTodo(): Scenario {
         },
         {
           title: '写代码：存储与示例',
-          detail: '接上存储桥并预置示例',
-          items: ['任务数组经 window.atoms 读写，键为 todo.tasks', '首次打开预置 4 条示例任务，标记为示例', '"清空示例"只删除示例任务，不动使用者自己的数据'],
+          detail: '接上 localStorage 并预置示例',
+          items: ['任务数组存 localStorage（平台垫实现），键为 todo.tasks', '首次打开预置 4 条示例任务，标记为示例', '"清空示例"只删除示例任务，不动使用者自己的数据'],
         },
       ],
       en: [
         {
           title: 'Set up the workspace',
-          detail: 'Skeleton of the single-file app',
-          items: ['Dark base styles with the system font stack', 'Bilingual copy table picked by browser language', 'A "data will not be saved" notice when the storage bridge is missing'],
+          detail: 'Scaffold the React project',
+          items: ['index.html and src/main.jsx: the mount point and the entry', 'Dark base styles with the system font stack', 'Bilingual copy table picked by browser language'],
         },
         {
           title: 'Write code: the task list',
@@ -418,32 +450,33 @@ function makeTodo(): Scenario {
         },
         {
           title: 'Write code: storage and samples',
-          detail: 'Wire the storage bridge and seed samples',
-          items: ['The array is stored under key todo.tasks via window.atoms', 'First open seeds 4 sample tasks, marked as samples', '"Clear samples" removes sample tasks only'],
+          detail: 'Wire localStorage and seed samples',
+          items: ['The array is stored under key todo.tasks in localStorage (platform-shimmed)', 'First open seeds 4 sample tasks, marked as samples', '"Clear samples" removes sample tasks only'],
         },
       ],
     },
     verification: todoVerification,
-    files: { 'index.html': todoHtml },
+    files: todoReactFiles,
+    react: true,
     report: {
       zh: {
-        changed: ['新建 index.html：深色的单文件待办清单，约两百行', '任务数据经存储桥保存；预置 4 条示例任务与"清空示例"入口'],
+        changed: ['新建 React 工程：index.html、src/main.jsx、src/App.jsx、src/TodoItem.jsx、src/styles.css 五个文件', '任务数据存 localStorage（平台垫实现）；预置 4 条示例任务与"清空示例"入口'],
         verified: ['添加任务后列表出现该任务', '勾选后显示完成标记', '删除后任务从列表消失', '刷新后任务仍在'],
         unverified: ['未做：截止日期、提醒、标签与排序——规格里明确不做', '建议下一步：试一句内置修改"加一个筛选：全部、未完成、已完成"，会以补丁方式产出 Version 2'],
       },
       en: {
-        changed: ['Created index.html: a dark single-file todo list, about 200 lines', 'Tasks are saved through the storage bridge; 4 sample tasks and a "Clear samples" entry included'],
+        changed: ['Created a React project: index.html, src/main.jsx, src/App.jsx, src/TodoItem.jsx and src/styles.css', 'Tasks are saved to localStorage (platform-shimmed); 4 sample tasks and a "Clear samples" entry included'],
         verified: ['A task appears in the list right after it is added', 'Checking shows the done marker', 'Deleting removes the task from the list', 'Tasks survive a refresh'],
         unverified: ['Not done: due dates, reminders, tags and reordering — out of scope by the spec', 'Suggested next: try the built-in edit "add a filter: all / active / done", which ships Version 2 as a patch'],
       },
     },
-    expected: expectedOf('57ddb09ac1a02b5949b0e00947c303a38b1c8907cb85927f087cc2e5e968134c', todoVerification),
+    expected: expectedOf('b038ba9341253e727f48a0ed6a47a3ea6719f8efe9a7a98097b70634ebddd885', todoVerification),
     patches: [todoFilterPatch],
     race: {
-      files: { 'index.html': todoRaceHtml },
+      files: todoReactRaceFiles,
       plan: {
         zh: {
-          summary: '同样的界面与交互，但数据只放在内存变量里，不接存储桥——赛马的第二种实现，验证会如实检验这条取舍。',
+          summary: '同样的界面与交互，但数据只放在内存里，不接 localStorage——赛马的第二种实现，验证会如实检验这条取舍。',
           steps: [
             { title: '初始化工作区', detail: '与第一路相同的深色骨架与双语文案表' },
             { title: '任务列表与增删勾选', detail: '同样的输入行与任务行，数据读写走内存对象' },
@@ -461,7 +494,7 @@ function makeTodo(): Scenario {
           ],
         },
         en: {
-          summary: 'Same UI and interactions, but data lives in an in-memory variable with no storage bridge — the second lane of the race. Verification will judge this trade-off honestly.',
+          summary: 'Same UI and interactions, but data lives in memory with no localStorage — the second lane of the race. Verification will judge this trade-off honestly.',
           steps: [
             { title: 'Set up the workspace', detail: 'Same dark skeleton and bilingual copy table as lane one' },
             { title: 'List with add, check and delete', detail: 'Same input row and task rows; reads and writes go to an in-memory object' },
@@ -519,7 +552,7 @@ function makeTodo(): Scenario {
         zh: {
           changed: ['同样的待办清单界面，但存储层换成内存对象', '预置示例任务的方式与第一路一致'],
           verified: ['添加任务后列表出现该任务', '勾选后显示完成标记', '删除后任务从列表消失'],
-          unverified: ['刷新后任务还在——这一条在行为层验证里会不通过：数据只在内存里，刷新即失', '这是这一路的取舍：省掉存储桥，换来刷新丢数据；第一路用存储桥，四条全过'],
+          unverified: ['刷新后任务还在——这一条在行为层验证里会不通过：数据只在内存里，刷新即失', '这是这一路的取舍：省掉持久化，换来刷新丢数据；第一路用 localStorage，四条全过'],
         },
         en: {
           changed: ['The same todo UI, but storage swapped for an in-memory object', 'Sample seeding matches lane one'],
@@ -809,7 +842,7 @@ function makePomodoro(): Scenario {
         },
         {
           title: '写代码：今日计数与示例',
-          detail: '接上存储桥并预置示例',
+          detail: '接上 localStorage 并预置示例',
           items: ['"完成一个"把计数加一，按当天日期落库，键为 pomodoro.count', '隔天打开自动归零', '首次打开预置 3 条示例记录；"清空示例"只清示例计数'],
         },
       ],
@@ -826,7 +859,7 @@ function makePomodoro(): Scenario {
         },
         {
           title: 'Write code: today\'s count and samples',
-          detail: 'Wire the storage bridge and seed samples',
+          detail: 'Wire localStorage and seed samples',
           items: ['"Complete one" increments the count and saves it per day under key pomodoro.count', 'A new day starts from zero', 'First open seeds 3 sample records; "Clear samples" clears only the sample count'],
         },
       ],
@@ -1118,7 +1151,7 @@ function makeHabit(): Scenario {
         },
         {
           title: '写代码：连续天数与示例',
-          detail: '接上存储桥并预置示例',
+          detail: '接上 localStorage 并预置示例',
           items: ['连续天数从今天（或昨天）往前数连续日期，展示时现算', '习惯数组经 window.atoms 读写，键为 habit.list', '首次打开预置 4 条示例习惯（含历史打卡）；"清空示例"只删示例'],
         },
       ],
@@ -1135,7 +1168,7 @@ function makeHabit(): Scenario {
         },
         {
           title: 'Write code: streaks and samples',
-          detail: 'Wire the storage bridge and seed samples',
+          detail: 'Wire localStorage and seed samples',
           items: ['The streak counts consecutive dates back from today (or yesterday), computed at render time', 'The array is stored under key habit.list via window.atoms', 'First open seeds 4 sample habits (with check-in history); "Clear samples" removes samples only'],
         },
       ],

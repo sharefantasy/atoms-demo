@@ -101,11 +101,12 @@ describe('提示词文件：每次调用一个文件（ADR-0023）', () => {
     const json = promptRule('json')
     const wantsJson: PromptFile[] = ['main-brief', 'main-assemble', 'main-plan', 'main-edit-decide', 'engineer-patch', 'engineer-repair-patch', 'product', 'design', 'engineer-view', 'verifier']
     for (const file of wantsJson) expect(renderPrompt(file, sample(file)), file).toContain(json)
+    // 首次生成与整份兜底改为 React 文件清单输出（ADR-0031）：带产物规则，输出一段 JSON 文件清单
     for (const file of ['engineer-code', 'engineer-repair-full'] as const) {
       const text = renderPrompt(file, sample(file))
-      expect(text, file).not.toContain(json)
       expect(text, file).toContain(promptRule('artifact'))
-      expect(text, file).toContain('直接输出完整的 HTML 文本')
+      expect(text, file).toContain('"files"')
+      expect(text, file).toContain('src/main.jsx')
     }
     // 规格与修改判定两处用同一段验证项格式与选择器规则
     for (const file of ['main-assemble', 'main-edit-decide'] as const) {

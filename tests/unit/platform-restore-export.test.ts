@@ -1,4 +1,5 @@
 // 版本恢复与导出的平台层行为：追加不改写、守卫、组装（version-restore / export PRD §3、技术设计 §7）。
+import { serializeReactArtifact } from '../../server/agent/artifact-files'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -204,5 +205,30 @@ describe('exportVersion', () => {
     const p = await seedProject(store)
     expect((await errorCode(platform.exportVersion(p.id, 'nope'))).status).toBe(404)
     expect((await errorCode(platform.exportVersion('ghost', 'vid1'))).status).toBe(404)
+  })
+})
+
+
+describe('导出：react 工程 zip（ADR-0031）', () => {
+  it('react 版本导出为 zip：文件名 .zip、内容含 package.json 与 src/main.jsx；单文件版本仍是 HTML', async () => {
+    const { store, platform } = await makeReady()
+    const p = await seedProject(store)
+    await store.update(p.id, (proj) => {
+      proj.versions.push({ id: 'ver3', number: 3, title: 'v3', createdAt: '2026-01-01T00:00:03.000Z', source: 'model', artifactRef: 'v:ver3', sizeBytes: 100 })
+    })
+    await store.writeArtifact('v:ver3', serializeReactArtifact({
+      'index.html': '<!doctype html><html><head></head><body><div id="root"></div><script type="module" src="/src/main.jsx"></script></body></html>',
+      'src/main.jsx': "import React from 'react';import { createRoot } from 'react-dom/client';import App from './App';createRoot(document.getElementById('root')).render(<App />);",
+      'src/App.jsx': "import React from 'react';export default function App(){ return <div data-test='app'>v</div> }",
+    }))
+    const htmlOut = await platform.exportVersion(p.id, 'vid1')
+    expect('html' in htmlOut ? htmlOut.filename : '').toMatch(/\.html$/)
+    const zipOut = await platform.exportVersion(p.id, 'ver3')
+    expect('bytes' in zipOut ? zipOut.filename : '').toMatch(/\.zip$/)
+    if ('bytes' in zipOut) {
+      const text = new TextDecoder().decode(zipOut.bytes)
+      expect(text).toContain('package.json')
+      expect(text).toContain('src/main.jsx')
+    }
   })
 })

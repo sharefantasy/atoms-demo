@@ -30,7 +30,7 @@ test('导出与恢复：导出落文件并留通知；恢复追加 Version 3、�
   await v1Export.focus()
   await page.keyboard.press('Enter')
   await expect(page.getByRole('dialog').getByText('导出这一版？')).toBeVisible()
-  await expect(page.getByRole('dialog').getByText(/打包成一个 HTML 文件/)).toBeVisible()
+  await expect(page.getByRole('dialog').getByText(/打包下载/)).toBeVisible()
   const downloadPromise = page.waitForEvent('download')
   await page.getByRole('dialog').getByRole('button', { name: '导出', exact: true }).click()
   const download = await downloadPromise

@@ -16,6 +16,9 @@ import type {
   VerificationReport,
   UserCard,
 } from '../../shared/types/platform'
+import { parseReactArtifact } from '../agent/artifact-files'
+import { assembleReactHtml } from '../agent/react-assemble'
+import { assembleExportProject, buildZip } from './export-zip'
 import type { ModelGateway } from '../agent/model/gateway'
 import type { Pipeline } from '../agent/pipeline'
 import type { Config } from '../config'
@@ -68,7 +71,7 @@ export interface Platform {
   /** 版本恢复：把历史版本复制为新的当前版本，历史只增不改；运行 / 排队 / 等待答复时拒绝。 */
   restoreVersion(id: string, versionId: string): Promise<Project>
   /** 导出某一版：原始生成物 + 数据快照组装为自包含单文件；只读，不改版本与指针。 */
-  exportVersion(id: string, versionId: string): Promise<{ filename: string; html: string }>
+  exportVersion(id: string, versionId: string): Promise<{ filename: string; html: string } | { filename: string; bytes: Uint8Array }>
   subscribe(id: string, listener: (event: ProjectEvent) => void): () => void
   /** 流水线在一次运行结束时的回调：队列里还有消息就取第一条接着跑（BR-5）。 */
   settle(id: string): Promise<void>
@@ -91,6 +94,22 @@ const reportSchema = z.object({
 
 function isBusy(p: Project): boolean {
   return p.run !== null || (p.race !== null && p.race.status === 'racing')
+}
+
+/** localStorage 垫片的启动快照（ADR-0030）：preview 取无前缀键；verify 取 verify: 键并去前缀。超 256 KB 退化为空。 */
+export function appDataSnapshot(all: Record<string, string>, mode: 'preview' | 'verify'): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (mode === 'preview') {
+    for (const [k, v] of Object.entries(all)) {
+      if (!k.startsWith('verify:')) out[k] = v
+    }
+  } else {
+    for (const [k, v] of Object.entries(all)) {
+      if (k.startsWith('verify:')) out[k.slice('verify:'.length)] = v
+    }
+  }
+  if (JSON.stringify(out).length > 256 * 1024) return {}
+  return out
 }
 
 function slice(text: string, max: number): string {
@@ -564,6 +583,14 @@ export function createPlatform(deps: PlatformDeps): Platform {
           tone: 'info',
         })
       })
+      // react 工程导出为 vite 标准 zip（ADR-0031）；单文件产物保持自包含 HTML
+      const react = parseReactArtifact(raw)
+      if (react) {
+        return {
+          filename: `${sanitizeFilename(p.name)}-version-${v.number}.zip`,
+          bytes: buildZip(assembleExportProject(react, p.name, data)),
+        }
+      }
       return {
         filename: `${sanitizeFilename(p.name)}-version-${v.number}.html`,
         html: assembleExportHtml(raw, data),
@@ -625,9 +652,12 @@ export function createPlatform(deps: PlatformDeps): Platform {
 
     async readArtifactHtml(id, ref, mode) {
       await requireProject(id)
-      const html = await store.readArtifact(ref)
-      if (html === null) return null
-      return { html: injectRuntime(html, { projectId: id, ref, mode }) }
+      const raw = await store.readArtifact(ref)
+      if (raw === null) return null
+      // react 多文件产物先装配成自包含 HTML（ADR-0031）；旧产物原样走注入
+      const react = parseReactArtifact(raw)
+      const html = react ? assembleReactHtml(react).html : raw
+      return { html: injectRuntime(html, { projectId: id, ref, mode, snapshot: appDataSnapshot(await store.listAppData(id, ''), mode) }) }
     },
 
     subscribe(id, listener) {

@@ -78,12 +78,18 @@ describe('runBuildCheck（八项构建层检查）', () => {
     expect(items.find((i) => i.id === 'selectors')?.passed).toBe(false)
   })
 
-  it('只用 localStorage、没用存储桥：storage 项不通过，原因里指明改用 window.atoms', () => {
-    // 实测（2026-12-17）模型会写 localStorage；沙箱 iframe 不带同源权限，访问它直接抛错
+  it('用 localStorage 持久化（ADR-0030 翻转）：storage 项通过——沙箱里由平台垫实现，这是新的持久化契约', () => {
     const items = check(GOOD.replace('const a = 1;', "const a = JSON.parse(localStorage.getItem('k') || '[]');"))
     const storage = items.find((i) => i.id === 'storage')
+    expect(storage?.passed).toBe(true)
+    expect(allPassed(items)).toBe(true)
+  })
+
+  it('sessionStorage 没有垫实现：storage 项不通过，原因里指明改用 localStorage', () => {
+    const items = check(GOOD.replace('const a = 1;', "const a = sessionStorage.getItem('k');"))
+    const storage = items.find((i) => i.id === 'storage')
     expect(storage?.passed).toBe(false)
-    expect(storage?.detail).toContain('window.atoms')
+    expect(storage?.detail).toContain('localStorage')
     expect(allPassed(items)).toBe(false)
   })
 

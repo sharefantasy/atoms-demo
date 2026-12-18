@@ -142,6 +142,106 @@ const patchJson = JSON.stringify({
   ],
 })
 
+
+// react 场景（e2e-22，ADR-0031）：code 回 React 文件清单，补丁带 path；规格与验证项沿用 counter 的。
+const reactFilesJson = JSON.stringify({
+  files: [
+    {
+      path: 'index.html',
+      content: [
+        '<!doctype html>',
+        '<html lang="zh">',
+        '<head>',
+        '<meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        '<title>点击计数器</title>',
+        '</head>',
+        '<body>',
+        '<div id="root"></div>',
+        '<script type="module" src="/src/main.jsx"></script>',
+        '</body>',
+        '</html>',
+      ].join('\n'),
+    },
+    {
+      path: 'src/main.jsx',
+      content: "import React from 'react';\nimport { createRoot } from 'react-dom/client';\nimport App from './App';\nimport './styles.css';\ncreateRoot(document.getElementById('root')).render(<App />);",
+    },
+    {
+      path: 'src/App.jsx',
+      content: [
+        "import React, { useState } from 'react';",
+        '',
+        'export default function App() {',
+        "  const [n, setN] = useState(() => {",
+        '    try {',
+        "      const raw = localStorage.getItem('count');",
+        '      return raw != null ? Number(JSON.parse(raw)) || 0 : 0;',
+        '    } catch (e) { return 0; }',
+        '  });',
+        '  function add() {',
+        '    const v = n + 1;',
+        '    setN(v);',
+        "    localStorage.setItem('count', JSON.stringify(v));",
+        '  }',
+        '  return (',
+        '    <main className="wrap">',
+        '      <span data-test="count" id="count">{n}</span>',
+        '      <button data-test="add" id="add" type="button" onClick={add}>加一</button>',
+        '    </main>',
+        '  );',
+        '}',
+      ].join('\n'),
+    },
+    {
+      path: 'src/styles.css',
+      content: ':root{color-scheme:dark}\nbody{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#111318;color:#e8e8ec;font:16px/1.6 system-ui,sans-serif}\nmain{text-align:center}\n[data-test=count]{display:block;font-size:44px;margin-bottom:16px;font-variant-numeric:tabular-nums}\n[data-test=add]{font:inherit;padding:10px 18px;border:0;border-radius:8px;background:#6366f1;color:#fff;cursor:pointer}',
+    },
+  ],
+})
+
+const reactPlanJson = JSON.stringify({
+  plan: {
+    summary: 'React 工程：App.jsx 一个组件，计数存 localStorage（平台垫实现）。',
+    steps: [
+      { title: '初始化工作区', detail: 'index.html 与 src/main.jsx 入口' },
+      { title: '计数与持久化', detail: '点击加一，localStorage 写入' },
+      { title: '加载恢复', detail: '打开时读取已保存的计数' },
+    ],
+    decisions: [{ title: '最小实现', reason: '一个组件一个按钮就够' }],
+    verification: [
+      { criterion: '点一次加一按钮，计数变为 1', how: '点击后计数显示 1' },
+      { criterion: '刷新后计数还在', how: '点三次到 3，刷新后仍是 3' },
+    ],
+  },
+})
+
+// 恢复调用的补丁（带 diagnosis，ADR-0029）：react 场景只加一行注释——真实故障是偶发时序，
+// 加了功能改动的恢复补丁会与 e2e-22 后续的跟进补丁（同一 footer）叠加成两个相同元素。
+const reactRepairJson = JSON.stringify({
+  diagnosis: '问题在代码：加载时序需要更明确，功能本身已具备',
+  patch: [
+    {
+      path: 'src/App.jsx',
+      find: "import React, { useState } from 'react';",
+      replace: "import React, { useState } from 'react';\n// 修复说明：无功能变更，保持行为一致",
+    },
+  ],
+})
+
+const reactPatchJson = JSON.stringify({
+  patch: [
+    {
+      path: 'src/App.jsx',
+      find: '      <button data-test="add" id="add" type="button" onClick={add}>加一</button>',
+      replace: [
+        '      <button data-test="add" id="add" type="button" onClick={add}>加一</button>',
+        "      <footer data-test=\"note\" style={{ marginTop: 16, color: '#8d919c', fontSize: 13 }}>计数保存在平台里</footer>",
+      ].join('\n'),
+    },
+  ],
+})
+
 // ---------- 一次调用返回什么 ----------
 
 /**
@@ -153,6 +253,7 @@ function detectKind(body) {
   const texts = msgs.map((m) => `${m.role || ''}:${m.content || ''}`).join('\n')
   if (msgs.length === 1 && msgs[0].role === 'user' && msgs[0].content.includes('回复 ok')) return 'probe'
   if (/"kind"\s*:\s*"change"/.test(texts)) return 'edit'
+  if (/"diagnosis"\s*:\s*"/.test(texts)) return 'repair-patch'
   if (/"patch"\s*:\s*\[\s*\{\s*"find"/.test(texts)) return 'patch'
   if (/"plan"\s*:\s*\{\s*"summary"/.test(texts)) return 'plan'
   if (/"spec"\s*:\s*\{\s*"title"/.test(texts)) return 'spec'
@@ -167,13 +268,15 @@ function contentFor(kind) {
     case 'spec':
       return { content: specJson, finish: 'stop' }
     case 'plan':
-      return { content: planJson, finish: 'stop' }
+      return { content: scenario.name === 'react' ? reactPlanJson : planJson, finish: 'stop' }
     case 'edit':
       return { content: editJson, finish: 'stop' }
+    case 'repair-patch':
+      return { content: scenario.name === 'react' ? reactRepairJson : patchJson, finish: 'stop' }
     case 'patch':
-      return { content: patchJson, finish: 'stop' }
+      return { content: scenario.name === 'react' ? reactPatchJson : patchJson, finish: 'stop' }
     case 'code':
-      return { content: counterHtml, finish: 'stop' }
+      return { content: scenario.name === 'react' ? reactFilesJson : counterHtml, finish: 'stop' }
     case 'truncated-code':
       return { content: truncatedHtml, finish: 'length' }
     case 'plain-ok':
@@ -251,7 +354,7 @@ const server = http.createServer((req, res) => {
       try {
         const body = JSON.parse(raw || '{}')
         const name = typeof body.name === 'string' ? body.name : ''
-        if (!['ok', 'rate-limit', 'key-invalid', 'truncated', 'slow'].includes(name)) {
+        if (!['ok', 'rate-limit', 'key-invalid', 'truncated', 'slow', 'react'].includes(name)) {
           sendJson(res, 400, '{"error":"unknown scenario"}')
           return
         }

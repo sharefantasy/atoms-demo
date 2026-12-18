@@ -8,7 +8,8 @@ import type { Store } from '../platform/store'
 import { runBuildCheck, allPassed } from './build-check'
 import { loadDemoScenarios, type DemoScenarioModule } from './brain-demo'
 import { labels } from './labels'
-import { applyPatches } from './patch'
+import { parseReactArtifact, reactArtifactBytes, reactFilesText, serializeReactArtifact } from './artifact-files'
+import { applyArtifactPatches } from './patch'
 
 /** 卡片的公共字段由 card() 补上；正文按具体的卡片种类给。 */
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
@@ -65,12 +66,20 @@ async function replayScenario(
   if (!scenario) return false
   const lang = 'zh' as const
 
-  const baseHtml = scenario.files['index.html']
+  const baseHtml = scenario.react ? serializeReactArtifact(scenario.files) : scenario.files['index.html'] ?? ''
   if (sha256(baseHtml) !== scenario.expected.artifactSha256) {
     console.warn(`[presets] 场景 ${scenario.id} 的生成物摘要与期望不一致，跳过预置（场景可能改过而未重跑验证）`)
     return false
   }
-  const check1 = runBuildCheck({ html: baseHtml, truncated: false, isPatch: false, patchErrors: [], artifactBytes: Buffer.byteLength(baseHtml, 'utf8') }, lang)
+  const react1 = parseReactArtifact(baseHtml)
+  const check1 = runBuildCheck({
+    html: react1 ? reactFilesText(react1.files) : baseHtml,
+    files: react1 ? react1.files : undefined,
+    truncated: false,
+    isPatch: false,
+    patchErrors: [],
+    artifactBytes: react1 ? reactArtifactBytes(react1.files) : Buffer.byteLength(baseHtml, 'utf8'),
+  }, lang)
   if (!allPassed(check1)) {
     console.warn(`[presets] 场景 ${scenario.id} 的生成物没有通过构建层检查，跳过预置`)
     return false
@@ -83,12 +92,20 @@ async function replayScenario(
   const firstPatch = scenario.patches[0]
   let patchedHtml: string | null = null
   if (firstPatch) {
-    const applied = applyPatches(baseHtml, firstPatch.patch)
+    const applied = applyArtifactPatches(baseHtml, firstPatch.patch)
     if (!applied.ok || sha256(applied.html) !== firstPatch.expected.artifactSha256) {
       console.warn(`[presets] 场景 ${scenario.id} 的内置修改与期望不一致，跳过预置`)
       return false
     }
-    const check2 = runBuildCheck({ html: applied.html, truncated: false, isPatch: true, patchErrors: [], artifactBytes: Buffer.byteLength(applied.html, 'utf8') }, lang)
+    const react2 = parseReactArtifact(applied.html)
+    const check2 = runBuildCheck({
+      html: react2 ? reactFilesText(react2.files) : applied.html,
+      files: react2 ? react2.files : undefined,
+      truncated: false,
+      isPatch: true,
+      patchErrors: [],
+      artifactBytes: react2 ? reactArtifactBytes(react2.files) : Buffer.byteLength(applied.html, 'utf8'),
+    }, lang)
     if (!allPassed(check2)) {
       console.warn(`[presets] 场景 ${scenario.id} 打完补丁没有通过构建层检查，跳过预置`)
       return false
