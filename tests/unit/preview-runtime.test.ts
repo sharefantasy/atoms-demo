@@ -334,10 +334,44 @@ describe('localStorage 垫片（ADR-0030）', () => {
     await env.flush()
     expect(env.sent).toContainEqual({ atoms: 'set', id: 1, key: 'a', value: '2', scope: 'app' })
     expect(env.sent).toContainEqual({ atoms: 'set', id: 2, key: 'b', value: '3', scope: 'app' })
+    // 同键串行（见下一个用例）：set a 落地（收到 saved）之前，del a 排队不发
+    env.dispatch({ atoms: 'saved', id: 1, ok: true })
     ls.removeItem('a')
     expect(ls.getItem('a')).toBeNull()
     await env.flush()
     expect(env.sent).toContainEqual({ atoms: 'del', id: 3, key: 'a', scope: 'app' })
+  })
+
+  it('同一个键连续写：上一个写没落地前不发下一个，未上路的写合并成最新一条', async () => {
+    // 三个连点曾经是三个并发 PUT——同键并发写没有顺序保证，旧值可能最后落库，
+    // 表现为「刷新后仍是 3」偶发不通过（冷启动路由首编译延迟抖动最大时最容易复现）
+    const env = makeEnv()
+    const ls = env.win.localStorage as Storage
+    ls.setItem('count', '1')
+    await env.flush()
+    expect(env.sent.filter((m) => m['atoms'] === 'set')).toHaveLength(1)
+
+    // 第一个写还在路上，又写两次：不并发发第二个写，内存里已是最新值
+    ls.setItem('count', '2')
+    ls.setItem('count', '3')
+    await env.flush()
+    expect(ls.getItem('count')).toBe('3')
+    expect(env.sent.filter((m) => m['atoms'] === 'set')).toHaveLength(1)
+
+    // 第一个写收到 saved 之后，才把合并后的最新值发出去
+    env.dispatch({ atoms: 'saved', id: 1, ok: true })
+    await env.flush()
+    const sets = env.sent.filter((m) => m['atoms'] === 'set')
+    expect(sets).toHaveLength(2)
+    expect(sets[1]!['value']).toBe('3')
+
+    // set 在路上时 removeItem：落地后补发 del
+    ls.removeItem('count')
+    await env.flush()
+    expect(env.sent.filter((m) => m['atoms'] === 'del')).toHaveLength(0)
+    env.dispatch({ atoms: 'saved', id: 2, ok: true })
+    await env.flush()
+    expect(env.sent.filter((m) => m['atoms'] === 'del')).toHaveLength(1)
   })
 
   it('verify 模式下写操作照发 verify scope（父页面按前缀落库）', async () => {

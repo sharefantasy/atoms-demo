@@ -68,9 +68,28 @@ export const RUNTIME_SOURCE = `(function () {
       if (Object.prototype.hasOwnProperty.call(snap, sk) && typeof snap[sk] === 'string') lsData[sk] = snap[sk];
     }
   }
+  // 同一个键的写要串行：垫片一次只让一个写在路上，没上路的写合并成最新一条。
+  // 否则连点三次是三个并发 PUT，同键并发写没有顺序保证，旧值可能最后落库，
+  // 表现为「刷新后仍是 3」偶发不通过（冷启动时最容易复现）。
+  var lsQueue = {};   // key -> { op: 'set'|'del', value: string }，只留最新一条
+  var lsBusy = {};    // key -> 该键是否有一个写正在路上
   function lsFlush(op, key, value) {
-    call(op, key, value).then(function () {}, function (err) {
+    lsQueue[key] = { op: op, value: value };
+    lsDrain(key);
+  }
+  function lsDrain(key) {
+    if (lsBusy[key]) return;
+    var job = lsQueue[key];
+    if (!job) return;
+    delete lsQueue[key];
+    lsBusy[key] = true;
+    call(job.op, key, job.value).then(function () {
+      lsBusy[key] = false;
+      lsDrain(key);
+    }, function (err) {
+      lsBusy[key] = false;
       addError('保存数据没有成功：' + (err && err.message ? err.message : String(err)));
+      lsDrain(key);
     });
   }
   var lsShim = {
