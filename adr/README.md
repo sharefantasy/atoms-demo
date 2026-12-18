@@ -54,3 +54,5 @@ stateDiagram-v2
 | [ADR-0027](0027-project-card-management.md) | 项目卡片管理：首页卡片可归档、可删除（确认 + 预置与运行中拒绝）、最近的项目可收起 | product, architecture | accepted（2026-12-17） |
 | [ADR-0028](0028-orthogonal-round-options.md) | 每轮正交选项：先计划与赛马改成每轮可组合的增强选项（含计划赛马），替代项目级三选一 | product, architecture | accepted（2026-12-17，免评审实施；设计见 round-options-design） |
 | [ADR-0029](0029-judged-recovery-and-auto-continue.md) | 不通过时先判断再恢复：验证项可以修订、完成标准不可以；运行内自动继续最多两轮；修订 ADR-0015 与 0021 的两处被否候选 | architecture, product | accepted（2026-12-17，所有者确认整体计划；设计见 draft-recovery-design） |
+| [ADR-0030](0030-localstorage-as-artifact-api.md) | 生成物的持久化 API 就是 localStorage：平台在沙箱里垫实现（快照注入 + 写透存储桥），不再教私有桥 API；修订 ADR-0017 时代的拦截判断 | architecture, agent | accepted（2026-12-18，所有者确认修改诉求；设计见 localstorage-shim-design） |
+| [ADR-0031](0031-react-multi-file-artifact.md) | 生成物升级为 React 多文件工程：服务端纯变换装配（sucrase + vendored React）、单文件产物并存、导出为可运行 vite 工程 zip——回应返修主因（交付格式） | architecture, agent, export | accepted（2026-12-18，所有者拍板 P0 全做；设计见 react-artifact-design） |

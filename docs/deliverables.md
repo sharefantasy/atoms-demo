@@ -54,6 +54,8 @@ flowchart LR
 | D21 | 导出的产品需求（P2 转正） | [`docs/design/export-prd.md`](design/export-prd.md) | 自包含单文件的组成、数据快照与桥语义、预登记 EX-1 至 EX-5 | 增量设计（试用反馈之后） | 设计经所有者确认（2026-12-17）；已实现：批次 A/B 落地，EX-1 至 EX-5 由 `e2e-19-restore-export` 与单元 `export-html`、`platform-restore-export` 覆盖 |
 | D22 | 版本恢复与导出的技术设计 | [`docs/design/restore-export-architecture.md`](design/restore-export-architecture.md) | 模块、接口、数据与测试设计（判据到用例的映射）；动工前复核清单 | 增量设计（试用反馈之后） | 设计已按 §5 复核清单核对后实现（2026-12-17）；两处与设计的偏差（导出留通知卡片、e2e 键盘路径）记在文内 §11.1 |
 | D23 | 草稿续做与自动恢复的设计（试用反馈） | [`docs/design/draft-recovery-design.md`](design/draft-recovery-design.md) | 四条原因与证据、方案（先判断再恢复、验证项修订、运行内自动继续、上限、提示词、草稿卡片、验证器）、数据与接口的变化、预登记 DR-1 至 DR-10、实现备注 | 增量设计（第一批能力之后） | 设计经所有者确认（2026-12-17，"全部都做"）；七批全部实现，实现与设计的出入记在文内 §6.1；单元测试与 `e2e-21` 锁定，回归记录见测试方案 §4 |
+| D24 | localStorage 垫片的设计（返修 P1） | [`docs/design/localstorage-shim-design.md`](design/localstorage-shim-design.md) | 为什么原生 localStorage 在沙箱里抛错、垫片的读写语义（快照注入 + 写透存储桥）、提示词与构建层检查的翻转、预登记 LS-1 至 LS-6 | 返修（公司修改诉求） | 设计经所有者确认（2026-12-18，"P1 + P0 全做"）；已实现：垫片、快照按模式取键、构建层检查翻转，LS-1 至 LS-5 由单元与端到端锁定；LS-6 线上实测见交付说明 |
+| D25 | React 多文件工程的设计（返修 P0 主因） | [`docs/design/react-artifact-design.md`](design/react-artifact-design.md) | 产物模型（JSON 文件清单）、服务端纯变换装配（sucrase + vendored React）、补丁带 path、导出 vite 工程 zip、预登记 RA-1 至 RA-6 | 返修（公司修改诉求） | 设计经所有者确认（2026-12-18）；批次 R1–R6 全部实现，RA-1 至 RA-5 由单元 `react-assemble`/`artifact-files`/`export-zip` 与 `e2e-22` 锁定；RA-6 线上实测见交付说明 |
 
 ## 3. 完成定义与检查方式
 
@@ -79,6 +81,8 @@ flowchart LR
 | D18 | 体验规格、如实边界与六条预登记的成功判据写全；每张图与正文说的是同一件事；固定三节齐全 | 所有者确认（2026-12-17）；实现后按"复查方式"逐条走，判据逐条对照 |
 | D19 | 数据契约、提示词文件、流水线改动、出错与停止、上限、测试设计与分批写全；实现与设计的出入在文内标明；固定三节齐全 | 逐条对照代码（`server/agent/prompts/`、流水线的 `deliberate`）；`npm test` 里研讨与实时思路的用例（大脑、流水线、模型通道） |
 | D23 | 四条原因各有证据、方案与判据成对写出且判据先于实现登记；实现与设计的出入在文内标明；固定三节齐全 | 所有者确认整体计划（2026-12-17）；`npm test` 里流水线的恢复与修订、修订核对、验证器中止的用例；`e2e-21`；真实模型的样本见测试方案 §4 |
+| D24 | 垫片的读写语义与被取代的判断（ADR-0017 时代）写清；判据先于实现登记；固定三节齐全 | 所有者确认（2026-12-18）；`npm test` 里垫片、快照按模式、构建检查翻转的用例；演示待办的刷新持久化 e2e |
+| D25 | 产物模型、装配的不变量（只变换不执行）、补丁与导出的变化写全；批次与判据先于实现登记；固定三节齐全 | 所有者确认（2026-12-18）；`npm test` 里装配/文件清单/导出 zip 的用例；`e2e-22`；导出工程解包后 `npm install && npm run build` 实跑一次 |
 
 ## 4. 每份文档的固定结构
 

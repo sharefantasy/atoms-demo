@@ -66,3 +66,4 @@ flowchart LR
 - 复查方式写在[架构设计](../docs/design/architecture.md) §9 与[测试方案](../docs/design/test-plan.md) §1：每条不变量至少一条自动化用例。
 - 补记（2026-12-17）：第 3 条的沙箱权限后来放宽为 `sandbox allow-scripts allow-forms`，见 ADR-0019；第 4 条的验证执行方式后来细化，见 ADR-0018 与 ADR-0020。
 - 补记（2026-12-17，真实模型轮次）："数据经存储桥存取"这一项检查加密。实测模型会调存储桥上不存在的方法（`window.atoms.setItem` / `getItem`），也会拿到读调用的返回值不 `await` 就解析（`raw = window.atoms.get(KEY)` 之后直接 `JSON.parse`）——两种写法数据都存不进去，原来要到行为层验证"刷新后仍在"才暴露；现在构建层按文本拦下，原因里给出正确的调用（存储桥只有 `get` / `set` / `remove` 三个方法），走"检查不过 → 自动修复一次"的便宜路径。修复一次不成功的样本也真实出现过（模型写了个丢弃 Promise 的守卫而不是 `await`），按设计如实进草稿。
+- 补记（2026-12-18，ADR-0030）：持久化契约翻转——生成物此后**就写标准 `localStorage`**，平台在沙箱运行时里垫实现（快照注入 + 写透存储桥），提示词不再教私有桥 API、构建层检查不再拦 `localStorage`（`sessionStorage`/`indexedDB` 仍拦）。本条与上一条补记里"教模型用存储桥、拦 localStorage"的判断被取代：实测对抗模型天然写法的失败率高，且评审验收的就是「刷新后还在」这个能力本身。`window.atoms` 桥保留，历史生成物继续工作。
