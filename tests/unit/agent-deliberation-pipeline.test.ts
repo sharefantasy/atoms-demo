@@ -358,26 +358,27 @@ describe('流水线：开关开着', () => {
     expect(p?.versions).toHaveLength(0)
   })
 
-  it('额度只够再请一位：第二位就不请了——两位同时过检查，后一位看到的是前一位已经计过的数', async () => {
-    const { store, pipeline, gw, tracker } = await setup({ brief: BRIEF4, ...SAID4, spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON }, { callsFirst: 4 })
+  // 2026-12-19 实测（待办清单，真实模型）：简报、两位角色、规格、计划、代码走完，行为层验证不通过，运行内自动恢复两轮就把首次
+  // 上限 10 用完；一份补丁写坏文件之后，构建层的自动修复拿不到额度，进了草稿。所有者拍板：研讨不计入主流程的额度，10 次指的是自动修复（ADR-0023 补记）。
+  it('研讨不占主流程额度：上限刚好够规格、计划、代码三次时，简报与四位照常说完，版本照常产出', async () => {
+    // 上限 3 = 主流程的三次。此前简报就记主额度，上限 3 时写代码之前额度见底、以 runLimit 进草稿
+    const { store, pipeline, gw, tracker } = await setup({ brief: BRIEF4, ...SAID4, spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON }, { callsFirst: 3 })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
-    const settled = tracker.waitNext()
     const done = pipeline.start(projectId)
-    await settled
-    await done.catch(() => undefined)
-    // 上限 4：简报一次、产品一次之后只剩两次，正好是给汇总留的；设计、工程、验证都不请。之后规格与计划用掉最后两次，写代码时额度用尽
-    expect(gw.calls.map((c) => c.kind)).toEqual(['brief', 'product', 'spec', 'plan'])
+    await finishAtVerification(store, pipeline, tracker, projectId, done)
+    expect(gw.calls.map((c) => c.kind)).toEqual(['brief', 'product', 'design', 'engineerView', 'verifier', 'spec', 'plan', 'code'])
     const cards = await agentsOf(store, projectId)
     expect(shape(cards)).toEqual([
       'brief:main:done',
       'perspective:product:done',
-      'perspective:design:failed',
-      'perspective:engineer:failed',
-      'perspective:verifier:failed',
+      'perspective:design:done',
+      'perspective:engineer:done',
+      'perspective:verifier:done',
       'assembly:main:done',
     ])
-    expect(cards.slice(2, 5).every((c) => c.text.includes('这一位没有请到'))).toBe(true)
-    expect((await store.get(projectId))?.drafts[0]?.reason).toBe('runLimit')
+    const p = await store.get(projectId)
+    expect(p?.versions).toHaveLength(1)
+    expect(p?.drafts).toHaveLength(0)
   })
 
   it('Key 类的错误：在途的那一位收尾之后才交给主流程，没轮到的卡片跟着失败；平台照旧切到演示模式重跑', async () => {
@@ -511,39 +512,26 @@ describe('流水线：开关开着', () => {
     expect((await store.get(projectId))?.versions).toHaveLength(1)
   })
 
-  it('额度：角色的调用只用富余的部分，给汇总留两次；请不到的那一位写明原因', async () => {
-    const { store, pipeline, gw, tracker } = await setup(
-      {
-        brief: JSON.stringify({ brief: '四位一起看', roles: ['product', 'design', 'engineer', 'verifier'] }),
-        product: say('product'),
-        design: say('design'),
-        engineerView: say('engineer'),
-        verifier: say('verifier'),
-        spec: SPEC_JSON,
-        plan: PLAN_JSON,
-        code: GOOD_FILES_JSON,
-      },
-      { callsFirst: 5 },
-    )
+  it('主流程的额度真的不够（上限 2）：研讨照常说完、不受牵连，运行照旧以额度用尽进草稿，草稿里留着规格', async () => {
+    const { store, pipeline, gw, tracker } = await setup({ brief: BRIEF4, ...SAID4, spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON }, { callsFirst: 2 })
     const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
     const settled = tracker.waitNext()
     const done = pipeline.start(projectId)
     await settled
     await done.catch(() => undefined)
-    // 上限 5（原来的默认值）：简报一次之后只剩四次，请两位之后剩余刚好够"汇总一次加重试一次"，后两位不请；
-    // 之后规格、计划用掉最后两次，写代码时额度真的用尽——所以上限要跟着上调
-    expect(gw.calls.map((c) => c.kind)).toEqual(['brief', 'product', 'design', 'spec', 'plan'])
+    // 规格与计划用完两次，写代码时额度用尽——与关掉研讨时同一个结局；研讨的五次调用都在，没有一张卡片受牵连
+    expect(gw.calls.map((c) => c.kind)).toEqual(['brief', 'product', 'design', 'engineerView', 'verifier', 'spec', 'plan'])
     const cards = await agentsOf(store, projectId)
     expect(shape(cards)).toEqual([
       'brief:main:done',
       'perspective:product:done',
       'perspective:design:done',
-      'perspective:engineer:failed',
-      'perspective:verifier:failed',
+      'perspective:engineer:done',
+      'perspective:verifier:done',
       'assembly:main:done',
     ])
-    expect(cards[3]!.text).toContain('这一位没有请到')
     const p = await store.get(projectId)
+    expect(p?.drafts).toHaveLength(1)
     expect(p?.drafts[0]?.reason).toBe('runLimit')
     expect(p?.drafts[0]?.spec?.title).toBe('待办清单')
   })

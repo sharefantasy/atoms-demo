@@ -2,7 +2,7 @@
 // 场景记录模块是并行交付的：这里延迟加载，拿不到时返回 null，由流水线按"演示模式下没有内置数据"如实结束。
 
 import type { Source } from '../../shared/types/platform'
-import type { BriefInput, BriefOut, Brain, CodeInput, CodeOut, EditInput, EditOut, PerspectiveInput, PerspectiveOut, PlanInput, PlanOut, RepairInput, RepairOut, SpecInput, SpecOut } from './brain'
+import type { BriefInput, BriefOut, Brain, CodeInput, CodeOut, EditInput, EditOut, PerspectiveInput, PerspectiveOut, PlanInput, PlanOut, RepairInput, RepairOut, RouteInput, RouteOut, SpecInput, SpecOut } from './brain'
 import { serializeReactArtifact } from './artifact-files'
 import { DemoLimitationError } from './brain'
 
@@ -68,6 +68,11 @@ export async function createDemoBrain(): Promise<Brain | null> {
       const opinion = scenario.team[input.language].perspectives[input.role]
       if (!opinion) throw new DemoLimitationError()
       return opinion
+    },
+
+    // 演示模式不自动恢复（autoRepair 对演示直接回 failed），这一步不会走到；接口要求有就给一个不请角色的实现
+    async route(_input: RouteInput): Promise<RouteOut> {
+      return { role: 'none', why: '' }
     },
 
     async spec(input: SpecInput): Promise<SpecOut> {

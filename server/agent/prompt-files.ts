@@ -12,6 +12,7 @@ import mainAssemble from './prompts/main-assemble.md'
 import mainBrief from './prompts/main-brief.md'
 import mainEditDecide from './prompts/main-edit-decide.md'
 import mainPlan from './prompts/main-plan.md'
+import mainRoute from './prompts/main-route.md'
 import product from './prompts/product.md'
 import verifier from './prompts/verifier.md'
 import artifact from './prompts/rules/artifact.md'
@@ -26,6 +27,7 @@ const FILES = {
   'main-assemble': mainAssemble,
   'main-plan': mainPlan,
   'main-edit-decide': mainEditDecide,
+  'main-route': mainRoute,
   'engineer-view': engineerView,
   'engineer-code': engineerCode,
   'engineer-patch': engineerPatch,

@@ -134,6 +134,20 @@ export interface RepairInput extends BrainIo {
   failedItems: string[]
   /** 上一轮的输出不可用后，流水线把原因附回去再提醒一次（ADR-0029 补记）；首次为空。 */
   reminder?: string
+  /** 恢复轮路由请到的角色与它的意见（ADR-0029 补记二）；没有请角色时没有这一项。 */
+  teamVoice?: { role: PerspectiveRole; point: string; note: string }
+}
+
+/** 恢复轮路由（ADR-0029 补记二）：主助手判断这一轮由哪位角色接手；none 是不请人、工程师直接修。 */
+export interface RouteInput extends BrainIo {
+  failedItems: string[]
+  /** 这是第几轮恢复（从 1 起），只进提示词的上下文。 */
+  nth: number
+}
+
+export interface RouteOut {
+  role: PerspectiveRole | 'none'
+  why: string
 }
 
 export type RepairOut =
@@ -156,6 +170,8 @@ export interface Brain {
   code(input: CodeInput): Promise<CodeOut>
   edit(input: EditInput): Promise<EditOut>
   repair(input: RepairInput): Promise<RepairOut>
+  /** 恢复轮的路由（ADR-0029 补记二）；演示模式不自动恢复，演示实现里这一步不会走到。 */
+  route(input: RouteInput): Promise<RouteOut>
 }
 
 /** 本次生成的调用次数超限：流水线按 runLimit 存草稿。 */

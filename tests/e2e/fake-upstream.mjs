@@ -218,6 +218,8 @@ function detectKind(body) {
   const msgs = Array.isArray(body && body.messages) ? body.messages : []
   const texts = msgs.map((m) => `${m.role || ''}:${m.content || ''}`).join('\n')
   if (msgs.length === 1 && msgs[0].role === 'user' && msgs[0].content.includes('回复 ok')) return 'probe'
+  // 恢复轮的轮次路由（ADR-0029 补记二）：按主路由提示词的特征串识别；假通道固定回"不请角色"，恢复行为与从前一致
+  if (texts.includes('由谁接手')) return 'route'
   if (/"kind"\s*:\s*"change"/.test(texts)) return 'edit'
   if (/"diagnosis"\s*:\s*"/.test(texts)) return 'repair-patch'
   if (/"patch"\s*:\s*\[\s*\{\s*"find"/.test(texts)) return 'patch'
@@ -231,6 +233,9 @@ function contentFor(kind) {
   switch (kind) {
     case 'probe':
       return { content: 'ok', finish: 'stop' }
+    case 'route':
+      // 固定不请角色：e2e 的恢复轮次序与从前完全一致，只多出这一次可预期的调用
+      return { content: '{"role":"none","why":""}', finish: 'stop' }
     case 'spec':
       return { content: specJson, finish: 'stop' }
     case 'plan':

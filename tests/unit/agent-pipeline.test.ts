@@ -526,7 +526,7 @@ describe('流水线：不通过时先判断再恢复（ADR-0029）', () => {
     expect(p?.versions).toHaveLength(1)
     expect(p?.drafts).toHaveLength(0)
     expect(verificationCards(p!)).toEqual(['failed', 'done'])
-    const recover = p?.cards.find((c) => c.kind === 'activity' && c.title === '自动修复')
+    const recover = p?.cards.find((c) => c.kind === 'activity' && c.title === '自动恢复')
     expect(recover && recover.kind === 'activity' && recover.detail).toBe('行为层验证没有通过，先判断是代码没做到还是验证项写错了，再修一次')
     expect(recover?.items.join(' ')).toContain('判断：点击之后没有重新渲染列表')
     expect(recover?.items.join(' ')).toContain('刷新后数据不在了')
@@ -555,13 +555,81 @@ describe('流水线：不通过时先判断再恢复（ADR-0029）', () => {
     expect(p?.versions).toHaveLength(1)
     expect(p?.drafts).toHaveLength(0)
     expect(gw.callsOf.repair).toBe(2)
-    const recover = p?.cards.find((c) => c.kind === 'activity' && c.title === '自动修复')
+    const recover = p?.cards.find((c) => c.kind === 'activity' && c.title === '自动恢复')
     // 同一张卡片上：第一次为什么不可用、提醒过一次、第二次的判断与替换
     expect(recover?.items.join(' ')).toContain('这一轮的输出不可用')
     expect(recover?.items.join(' ')).toContain('判断：第二次的补丁就命中了')
     // 第二次调用把原因带回了提示词
     const repairCalls = gw.calls.filter((m) => m.map((x) => x.content).join('\n').includes('未通过的项'))
     expect(repairCalls[1]?.map((x) => x.content).join('\n')).toContain('上一轮的输出不可用')
+  })
+
+  // 2026-12-18 实测（待办清单）：第二轮恢复的补丁命中了，却把 TodoItem.jsx 写坏（少一个右括号）。补丁先落了地，
+  // 到下一步的构建层检查才发现，又占掉一次自动修复——额度已经不够，带着编译不过的产物进了草稿。
+  // 现在输出落地之前先过一遍构建层检查：多出未通过项的不落地，原因附回同一轮重写一次（ADR-0029 补记）。
+  describe('输出落地之前先过构建层检查', () => {
+    // 命中得了、却把文件写坏：少一个右括号，编译不过
+    const breakCompile = (diagnosis: string) =>
+      JSON.stringify({
+        diagnosis,
+        patch: [{ path: 'src/App.jsx', find: "<span data-test='out'>v</span></div> }", replace: "<span data-test='out'>v</span></div>" }],
+      })
+    const checkStatuses = (p: { cards: { kind: string; status?: string }[] }) =>
+      p.cards.filter((c) => c.kind === 'buildCheck').map((c) => c.status)
+
+    it('恢复的补丁把文件写坏：不落地，报错附回同一轮重写，第二次补丁落了地 → 同一轮内恢复，构建层检查没有被破坏', async () => {
+      const { store, pipeline, gw, tracker } = await setup({
+        spec: SPEC_JSON,
+        plan: PLAN_JSON,
+        code: GOOD_FILES_JSON,
+        repair: (nth: number) => (nth === 0 ? breakCompile('点击之后没有重新渲染列表') : identity('第二次的补丁把括号闭合了')),
+      })
+      const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
+      const settled = tracker.waitNext()
+      const done = pipeline.start(projectId)
+      await waitingAttempt(store, projectId, 1)
+      await submitVerification(store, pipeline, projectId, FIRST_FAIL)
+      await waitingAttempt(store, projectId, 2)
+      await submitVerification(store, pipeline, projectId, ALL_PASS)
+      await settled
+      await done
+      const p = await store.get(projectId)
+      expect(p?.versions).toHaveLength(1)
+      expect(p?.drafts).toHaveLength(0)
+      // 写坏的补丁从没落过地：恢复之后重新检查也通过，全程没有一张不通过的检查卡片；恢复也只有一轮
+      expect(checkStatuses(p!)).toEqual(['done', 'done'])
+      expect(verificationCards(p!)).toEqual(['failed', 'done'])
+      expect(gw.callsOf.repair).toBe(2)
+      const recover = p?.cards.find((c) => c.kind === 'activity' && c.title === '自动恢复')
+      // 同一张卡片上：第一次为什么不可用、第二次的判断与替换
+      expect(recover?.items.join(' ')).toContain('这一轮的输出不可用')
+      expect(recover?.items.join(' ')).toContain('src/App.jsx')
+      expect(recover?.items.join(' ')).toContain('判断：第二次的补丁把括号闭合了')
+      // 第二次调用带着报错回了提示词
+      const repairCalls = gw.calls.filter((m) => m.map((x) => x.content).join('\n').includes('未通过的项'))
+      const second = repairCalls[1]?.map((x) => x.content).join('\n') ?? ''
+      expect(second).toContain('上一轮的输出不可用')
+      expect(second).toContain('src/App.jsx')
+    })
+
+    it('提醒之后仍然写坏：补丁不落地，按没修成处理，带着原来的未通过项进草稿；产物还是编译得过的那一份', async () => {
+      const { store, pipeline, gw, tracker } = await setup({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON, repair: breakCompile('又写坏了') })
+      const { projectId, runId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
+      const settled = tracker.waitNext()
+      const done = pipeline.start(projectId)
+      await waitingAttempt(store, projectId, 1)
+      const before = await store.readArtifact(`r:${runId}`)
+      await submitVerification(store, pipeline, projectId, FIRST_FAIL)
+      await settled
+      await done
+      const p = await store.get(projectId)
+      expect(p?.versions).toHaveLength(0)
+      expect(p?.drafts[0]?.reason).toBe('verification')
+      expect(p?.drafts[0]?.failedItems.join(' ')).toContain('刷新后数据不在了')
+      expect(checkStatuses(p!)).toEqual(['done'])
+      expect(gw.callsOf.repair).toBe(2)
+      expect(await store.readArtifact(`r:${runId}`)).toBe(before)
+    })
   })
 
   it('两次都不通过：两轮用完进草稿，原因 verification，写最后一次没通过的项', async () => {
@@ -583,6 +651,8 @@ describe('流水线：不通过时先判断再恢复（ADR-0029）', () => {
     expect(p?.drafts[0]?.failedItems.join(' ')).toContain('刷新后数据不在了')
     expect(verificationCards(p!)).toEqual(['failed', 'failed', 'failed'])
     expect(gw.callsOf.repair).toBe(2)
+    // 恢复按轮数叫，不与构建层的自动修复混在一起数（ADR-0029 补记）
+    expect(p?.cards.filter((c) => c.kind === 'activity' && (c.title ?? '').startsWith('自动恢复')).map((c) => c.title)).toEqual(['自动恢复', '自动恢复（第 2 轮）'])
   })
 
   // 浏览器端中止（动作 60 秒没返回、沙箱被卸载）时报告带 aborted：页面里已经跑不下去，再让模型改代码也验不了
@@ -708,6 +778,88 @@ describe('流水线：不通过时先判断再恢复（ADR-0029）', () => {
     await submitVerification(store, pipeline, projectId, ALL_PASS)
     await settled
     await done
+  })
+})
+
+// 2026-12-19，所有者拍板：恢复轮开始时主助手判断这一轮由谁接手；请到的角色发一张发言卡、意见交给修复那次调用，
+// 每轮至多一位、每次运行累计上限 LIMIT_TEAM_SUMMONS（ADR-0029 补记二）。路由与请将都不致命：失败就直修。
+describe('流水线：恢复轮的轮次路由（ADR-0029 补记二）', () => {
+  const identity = (diagnosis: string) =>
+    JSON.stringify({
+      diagnosis,
+      patch: [{ path: 'src/App.jsx', find: "<span data-test='out'>v</span>", replace: "<span data-test='out'>v</span>" }],
+    })
+  const FIRST_FAIL = [
+    { criterion: 'c1', kind: 'interaction' as const, passed: true },
+    { criterion: 'c2', kind: 'persistence' as const, passed: false, error: '刷新后数据不在了' },
+  ]
+  const waitingAttempt = (store: MemStore, projectId: string, attempt: number) =>
+    waitFor(async () => {
+      const p = await store.get(projectId)
+      return p?.run?.waitingFor === 'verification' && p.run.verifyAttempt === attempt
+    })
+  const runThrough = async (responses: Responses, limits: Record<string, number>) => {
+    const { store, pipeline, gw, tracker } = await setup(responses, { limits })
+    const { projectId } = await startRun(store, { text: '做一个待办清单', mode: 'build', kind: 'first' })
+    const settled = tracker.waitNext()
+    const done = pipeline.start(projectId)
+    await waitingAttempt(store, projectId, 1)
+    await submitVerification(store, pipeline, projectId, FIRST_FAIL)
+    await waitingAttempt(store, projectId, 2)
+    await submitVerification(store, pipeline, projectId, ALL_PASS)
+    await settled
+    await done
+    return { store, gw, projectId, p: (await store.get(projectId))! }
+  }
+
+  it('路由点名 Eve：发言卡与意见出现，修复调用带着意见，版本照常产出', async () => {
+    const { store, gw, p } = await runThrough(
+      {
+        spec: SPEC_JSON,
+        plan: PLAN_JSON,
+        code: GOOD_FILES_JSON,
+        route: JSON.stringify({ role: 'verifier', why: '验证项疑似写错' }),
+        perspective: JSON.stringify({ point: '先核对持久化断言的数据准备', note: '刷新前先等在途请求' }),
+        repair: identity('按 Eve 的意见修了'),
+      },
+      { teamSummons: 2, callsFirst: 8 },
+    )
+    expect(p.versions).toHaveLength(1)
+    expect(p.drafts).toHaveLength(0)
+    expect(gw.callsOf.route).toBe(1)
+    expect(gw.callsOf.perspective).toBe(1)
+    const recover = p.cards.find((c) => c.kind === 'activity' && c.title === '自动恢复')
+    expect(recover?.items.join(' ')).toContain('本轮由Eve（verifier）接手：验证项疑似写错')
+    const said = p.cards.find((c) => c.kind === 'agent' && c.role === 'verifier' && c.part === 'perspective')
+    expect(said && said.kind === 'agent' && said.status).toBe('done')
+    expect(said && said.kind === 'agent' && said.text).toBe('先核对持久化断言的数据准备')
+    const repairCall = gw.calls.find((m) => m.map((x) => x.content).join('\n').includes('用户最初的话'))
+    expect(repairCall?.map((x) => x.content).join('\n')).toContain('本轮流路由请 Eve（verifier）先看过：先核对持久化断言的数据准备')
+    void store
+  })
+
+  it('点将上限为 0：不路由也不请将，直接修，版本照常产出', async () => {
+    const { gw, p } = await runThrough({ spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON, repair: identity('直接修了') }, { teamSummons: 0 })
+    expect(p.versions).toHaveLength(1)
+    expect(p.drafts).toHaveLength(0)
+    expect(gw.callsOf.route).toBe(0)
+    expect(gw.callsOf.perspective).toBe(0)
+    expect(gw.callsOf.repair).toBe(1)
+    const recover = p.cards.find((c) => c.kind === 'activity' && c.title === '自动恢复')
+    expect(recover?.items.join(' ')).not.toContain('接手')
+  })
+
+  it('路由调用失败：按不请角色处理，修复照常进行，不进草稿', async () => {
+    const { gw, p } = await runThrough(
+      { spec: SPEC_JSON, plan: PLAN_JSON, code: GOOD_FILES_JSON, route: { error: new Error('路由通道失败') }, repair: identity('直接修了') },
+      { teamSummons: 2, callsFirst: 8 },
+    )
+    expect(p.versions).toHaveLength(1)
+    expect(p.drafts).toHaveLength(0)
+    expect(gw.callsOf.route).toBe(1)
+    expect(gw.callsOf.perspective).toBe(0)
+    const recover = p.cards.find((c) => c.kind === 'activity' && c.title === '自动恢复')
+    expect(recover?.items.join(' ')).not.toContain('接手')
   })
 })
 

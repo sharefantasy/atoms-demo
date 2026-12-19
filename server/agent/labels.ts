@@ -52,10 +52,18 @@ export interface PipelineTexts extends BuildCheckTexts, Omit<VerifyTexts, 'detai
   autoRepairDetail: string
   /** 行为层验证不通过后的自动恢复（ADR-0029）：卡片上的说明。 */
   autoRecoverDetail: string
-  /** 第 n 次自动修复（第一次仍叫"自动修复"，之后带次数）。 */
+  /** 第 n 次构建层检查不通过后的自动修复（第一次仍叫"自动修复"，之后带次数）。 */
   autoRepairRound: (n: number) => string
+  /** 行为层验证不通过后的自动恢复的卡片标题：第一次不带轮数（与构建层的自动修复分开数，ADR-0029 补记）。 */
+  autoRecover: string
+  /** 第 n 轮自动恢复（第二轮起带轮数）。 */
+  autoRecoverRound: (n: number) => string
   /** 恢复调用的判断写进卡片的一行。 */
   diagnosisItem: (text: string) => string
+  /** 恢复轮路由的结论写进卡片的一行：请了谁（ADR-0029 补记二）。 */
+  routeItem: (who: string, why: string) => string
+  /** 恢复轮路由的结论写进卡片的一行：不请角色（ADR-0029 补记二）。 */
+  routeNoneItem: (why: string) => string
   /** 同一轮里修复的输出不可用、把原因附回去再提醒一次时，卡片上的一行（ADR-0029 补记）。 */
   repairUnusable: (reason: string) => string
   verificationRevised: string
@@ -91,7 +99,6 @@ export interface PipelineTexts extends BuildCheckTexts, Omit<VerifyTexts, 'detai
   agentFailedBudget: string
   agentFailedChannel: string
   agentFailedGeneric: string
-  agentNotConsulted: string
   buildCheckTitle: string
   verificationTitle: string
   versionTitle: (n: number) => string
@@ -138,7 +145,11 @@ const zh: PipelineTexts = {
   autoRepairDetail: '构建层检查没有通过，先判断是代码没做到还是验证项写错了，再修一次',
   autoRecoverDetail: '行为层验证没有通过，先判断是代码没做到还是验证项写错了，再修一次',
   autoRepairRound: (n) => `自动修复（第 ${n} 次）`,
+  autoRecover: '自动恢复',
+  autoRecoverRound: (n) => `自动恢复（第 ${n} 轮）`,
   diagnosisItem: (text) => `判断：${text}`,
+  routeItem: (who, why) => `本轮由${who}接手${why ? `：${why}` : ''}`,
+  routeNoneItem: (why) => `本轮不请角色${why ? `：${why}` : ''}`,
   repairUnusable: (reason) => `这一轮的输出不可用：${reason}。已把原因附回去再提醒一次。`,
   verificationRevised: '验证项已修订：只改了步骤与定位方式，完成标准没有变。',
   verificationRevisionRejected: '模型提出修订验证项，但改动了条数、顺序或对应的完成标准；没有采用，仍用原来的验证项。',
@@ -169,7 +180,6 @@ const zh: PipelineTexts = {
   agentFailedBudget: '这次生成的调用次数到了上限，这一位没有说上话。规格会照常写出；要商量得更充分，可以调高调用次数的上限。',
   agentFailedChannel: '模型通道这次没有回应，这一位没有说上话。规格会照常写出；稍后可以再试一次。',
   agentFailedGeneric: '这一步没有完成。规格会照常写出。',
-  agentNotConsulted: '调用次数快到上限，这一位没有请到。规格会照常写出；要商量得更充分，可以调高调用次数的上限。',
   buildCheckTitle: '构建层检查',
   verificationTitle: '行为层验证',
   versionTitle: (n) => `Version ${n}`,
@@ -216,7 +226,11 @@ const en: PipelineTexts = {
   autoRepairDetail: 'The build check did not pass; diagnosing whether the code or the verification steps are wrong, then fixing once',
   autoRecoverDetail: 'Behaviour checks did not pass; diagnosing whether the code or the verification steps are wrong, then fixing once',
   autoRepairRound: (n) => `Auto-repair (round ${n})`,
+  autoRecover: 'Auto-recovery',
+  autoRecoverRound: (n) => `Auto-recovery (round ${n})`,
   diagnosisItem: (text) => `Diagnosis: ${text}`,
+  routeItem: (who, why) => `This round is led by ${who}${why ? `: ${why}` : ''}`,
+  routeNoneItem: (why) => `No role this round${why ? `: ${why}` : ''}`,
   repairUnusable: (reason) => `This attempt's output was unusable: ${reason}. The reason was sent back for one more try.`,
   verificationRevised: 'Verification steps revised: only the steps and selectors changed; the completion criteria are unchanged.',
   verificationRevisionRejected: 'The model proposed a verification revision that changed the number, order or wording of the completion criteria; it was not applied and the original steps stay.',
@@ -247,7 +261,6 @@ const en: PipelineTexts = {
   agentFailedBudget: 'This generation reached its call limit, so this one did not get to speak. The spec is still written; raise the call limit for a fuller discussion.',
   agentFailedChannel: 'The model channel did not answer this time, so this one did not get to speak. The spec is still written; you can try again later.',
   agentFailedGeneric: 'This step did not complete. The spec is still written.',
-  agentNotConsulted: 'The call limit is close, so this one was not consulted. The spec is still written; raise the call limit for a fuller discussion.',
   buildCheckTitle: 'Build check',
   verificationTitle: 'Behaviour verification',
   versionTitle: (n) => `Version ${n}`,

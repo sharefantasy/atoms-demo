@@ -25,13 +25,13 @@ import type {
   VerificationResult,
 } from '../../shared/types/platform'
 import type { LaneState } from '../../shared/types/platform'
-import type { TeamRole } from '../../shared/team'
+import { PERSPECTIVE_ROLES, TEAM_NAMES, type PerspectiveRole, type TeamRole } from '../../shared/team'
 import type { Store } from '../platform/store'
 import type { Config } from '../config'
 import { allPassed, runBuildCheck } from './build-check'
 import { artifactForm, parseReactArtifact, promptViewOfArtifact, reactArtifactBytes, reactFilesText } from './artifact-files'
 import { dataTestNames } from './selectors'
-import type { Brain, BriefOut, BuildStepText, CallBudget, RepairOut, SpecOut } from './brain'
+import type { Brain, BriefOut, BuildStepText, CallBudget, RepairOut, RouteOut, SpecOut } from './brain'
 import {
   BudgetError,
   ContentError,
@@ -84,9 +84,6 @@ const CONTINUABLE_REASONS: ReadonlySet<DraftReason> = new Set([
   'verification',
   'raceStopped',
 ])
-
-/** 团队研讨里给汇总（规格那一次调用加它的一次重试）留的额度：角色的调用只能用富余的部分（BR-21）。 */
-const RESERVE_FOR_ASSEMBLY = 2
 
 /** 研讨时同时请几位：与通道的并发上限相同，一次运行最多占两个名额，不给别的项目添堵（BR-19）。 */
 const TEAM_WORKERS = 2
@@ -145,8 +142,12 @@ interface RunContext {
   truncated: boolean
   patchErrors: string[]
   appliedPatchCount: number | null
-  /** 这一次运行里构建层检查不通过后自动修复的次数（最多 1，ADR-0021）。 */
+  /** 这一次运行里自动修复与自动恢复共用的计数：构建层检查不通过后的一次修复，加至多 AUTO_RECOVER_ROUNDS 轮恢复（ADR-0021、0029）。 */
   autoRepairs: number
+  /** 这一次运行里行为层验证不通过后已恢复的轮数：只用来给卡片标题数轮数，与 autoRepairs 分开（ADR-0029 补记）。 */
+  recoveries?: number
+  /** 这一次运行里恢复轮已请过的角色数：每轮至多一位，累计不超过 LIMIT_TEAM_SUMMONS（ADR-0029 补记二）。 */
+  summons?: number
   /** 最近一次没通过的项（构建层检查或行为层验证）：恢复调用因额度用尽而失败时，草稿照实列出它们（ADR-0029）。 */
   lastFailedItems?: string[]
   /** 这一次运行里第几次进入行为层验证（ADR-0029）：自动恢复之后重新验证，编号加一。 */
@@ -435,13 +436,18 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
     // 所以这里不出卡片，免得留下一张注定失败的卡片。
     if (ctx.demoFromStart && ctx.brain.source !== 'demo') return null
     await setRunProgress(ctx, 2, t(ctx.lang).stepActivity(2, t(ctx.lang).deliberating))
+    // 额度（2026-12-19，所有者拍板，ADR-0023 补记）：研讨的调用走自己的计数，不占主流程的额度——简报一次、名单上的每位各一次。
+    // 主流程的额度只数规格、计划、代码，以及它们之后的自动修复与运行内自动恢复（ADR-0021、0029）。此前共用一个计数器：
+    // 首次上限 10，简报、角色与前三步走完，再经两轮恢复就用完；补丁写坏之后，构建层的自动修复拿不到额度（实测：待办清单）。
+    // 上限取结构上的上界：名单去重之后是名册的子集，一位最多说一次，这个计数不会被用尽。
+    const teamBudget: CallBudget = { used: 0, limit: 1 + PERSPECTIVE_ROLES.length }
     const briefCard = agentCard(ctx, 'main', 'brief')
     await addCard(ctx.projectId, briefCard)
     let brief: BriefOut
     try {
       ensureTime(ctx)
       await emitDemoDelay(ctx)
-      brief = await ctx.brain.brief({ text: ctx.messageText, language: ctx.lang, signal: ctx.signal, hooks: cardHooks(ctx, briefCard.id), budget: ctx.budget })
+      brief = await ctx.brain.brief({ text: ctx.messageText, language: ctx.lang, signal: ctx.signal, hooks: cardHooks(ctx, briefCard.id), budget: teamBudget })
     } catch (e) {
       await settleAgentCard(ctx, briefCard.id, e)
       if (!optionalFailure(e)) throw e
@@ -477,18 +483,6 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
           ensureTime(ctx)
           await emitDemoDelay(ctx)
           await startAgentCard(ctx, slot.card.id)
-          // 额度：这一次调用之后，剩余的额度还要够汇总调用一次加重试一次（BR-21）。检查与调用之间没有等待——
-          // 大脑在调用一开始就把这一次记进额度，所以另一位到这里时看到的是已经计过的数，不会一起超支
-          if (ctx.budget.limit - ctx.budget.used - 1 < RESERVE_FOR_ASSEMBLY) {
-            await updateCard(ctx.projectId, slot.card.id, (c) =>
-              setAgent(c, (a) => {
-                a.status = 'failed'
-                a.text = t(ctx.lang).agentNotConsulted
-                endCall(a)
-              }),
-            )
-            continue
-          }
           const said = await ctx.brain.perspective({
             text: ctx.messageText,
             brief: brief.brief,
@@ -496,7 +490,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
             language: ctx.lang,
             signal: ctx.signal,
             hooks: cardHooks(ctx, slot.card.id),
-            budget: ctx.budget,
+            budget: teamBudget,
           })
           await updateCard(ctx.projectId, slot.card.id, (c) =>
             setAgent(c, (a) => {
@@ -1267,22 +1261,35 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
   }
 
   /** 跑构建层检查并把结果记成卡片。 */
-  async function recordBuildCheck(ctx: RunContext): Promise<CheckItem[]> {
-    const html = ctx.html ?? ''
+  /** 对一份产物跑构建层检查的八项（不出卡片）。recordBuildCheck 出卡片；autoRepair 在输出落地之前用它把关。 */
+  function checkArtifact(
+    ctx: RunContext,
+    html: string,
+    state: { truncated: boolean; isPatch: boolean; patchErrors: string[] },
+    verification: VerificationPlan | null = ctx.verification,
+  ): CheckItem[] {
     // react 多文件产物：清单解析成功才到检查；正则类项目作用在拼接文本上，体积按文件合计（ADR-0031）
     const react = parseReactArtifact(html)
-    const items = runBuildCheck(
+    return runBuildCheck(
       {
         html: react ? reactFilesText(react.files) : html,
         files: react ? react.files : undefined,
-        truncated: ctx.truncated,
-        isPatch: ctx.appliedPatchCount !== null,
-        patchErrors: ctx.patchErrors,
+        truncated: state.truncated,
+        isPatch: state.isPatch,
+        patchErrors: state.patchErrors,
         artifactBytes: react ? reactArtifactBytes(react.files) : Buffer.byteLength(html, 'utf8'),
-        requiredDataTests: dataTestNames(ctx.verification),
+        requiredDataTests: dataTestNames(verification),
       },
       ctx.lang,
     )
+  }
+
+  async function recordBuildCheck(ctx: RunContext): Promise<CheckItem[]> {
+    const items = checkArtifact(ctx, ctx.html ?? '', {
+      truncated: ctx.truncated,
+      isPatch: ctx.appliedPatchCount !== null,
+      patchErrors: ctx.patchErrors,
+    })
     await emitDemoDelay(ctx)
     await addCard(ctx.projectId, {
       id: randomUUID(),
@@ -1298,12 +1305,88 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
   }
 
   /**
+   * 恢复轮的路由（ADR-0029 补记二，2026-12-19）：主助手判断这一轮由哪位角色接手。研讨语法沿用 ADR-0023，
+   * 限次与不致命也沿用：每轮至多请一位、每次运行累计不超过 LIMIT_TEAM_SUMMONS；除停止与超时外，
+   * 路由或请将失败都按"没请成"处理，修复照常进行，不让使用者等一次注定失败的加分调用。
+   */
+  async function routeRound(ctx: RunContext, failedItems: string[], nth: number): Promise<RouteOut & { ok: boolean }> {
+    try {
+      ensureTime(ctx)
+      await emitDemoDelay(ctx)
+      const out = await ctx.brain.route({ failedItems, nth, language: ctx.lang, signal: ctx.signal, hooks: hooksFor(ctx), budget: ctx.budget })
+      return { ...out, ok: true }
+    } catch (e) {
+      if (ctx.signal.aborted || e instanceof CallAbortedError || e instanceof DeadlineError) throw e
+      return { role: 'none', why: '', ok: false }
+    }
+  }
+
+  /** 恢复轮点将：被请到的角色看未通过的项，给一条意见（一次发言一张卡片，与第 2 步同语法）；意见交给修复那次调用。 */
+  async function summonRole(
+    ctx: RunContext,
+    role: PerspectiveRole,
+    failedItems: string[],
+    nth: number,
+    why: string,
+  ): Promise<{ role: PerspectiveRole; point: string; note: string } | undefined> {
+    ctx.summons = (ctx.summons ?? 0) + 1
+    const card = agentCard(ctx, role, 'perspective')
+    await addCard(ctx.projectId, card)
+    const brief = `第 ${nth} 轮恢复：行为层验证没有通过。未通过的项：${JSON.stringify(failedItems)}。主助手的判断：${why || '（未说明）'}。请从你的角度给一条意见，帮工程师把这一轮修对。`
+    try {
+      ensureTime(ctx)
+      await emitDemoDelay(ctx)
+      const said = await ctx.brain.perspective({
+        text: ctx.messageText,
+        brief,
+        role,
+        language: ctx.lang,
+        signal: ctx.signal,
+        hooks: cardHooks(ctx, card.id),
+        budget: ctx.budget,
+      })
+      await updateCard(ctx.projectId, card.id, (c) =>
+        setAgent(c, (a) => {
+          a.text = said.point
+          a.note = said.note
+          a.status = 'done'
+          endCall(a)
+        }),
+      )
+      return { role, ...said }
+    } catch (e) {
+      await settleAgentCard(ctx, card.id, e)
+      if (ctx.signal.aborted || e instanceof CallAbortedError || e instanceof DeadlineError) throw e
+      return undefined
+    }
+  }
+
+  /** 恢复轮的轮次路由：路由 + 按需点将，结论写进恢复卡片；返回交给修复调用的意见（没有请到就是 undefined）。 */
+  async function routeRecoveryRound(ctx: RunContext, failedItems: string[], nth: number, recoveryCardId: string): Promise<{ role: PerspectiveRole; point: string; note: string } | undefined> {
+    if ((ctx.summons ?? 0) >= deps.config.limits.teamSummons) return undefined
+    const routed = await routeRound(ctx, failedItems, nth)
+    const text = t(ctx.lang)
+    if (routed.ok) {
+      const line =
+        routed.role === 'none'
+          ? text.routeNoneItem(routed.why)
+          : text.routeItem(ctx.lang === 'en' ? `${TEAM_NAMES[routed.role]} (${routed.role})` : `${TEAM_NAMES[routed.role]}（${routed.role}）`, routed.why)
+      await updateCard(ctx.projectId, recoveryCardId, (c) => {
+        if (c.kind === 'activity') c.items.push(line)
+      })
+    }
+    if (routed.role === 'none' || (ctx.summons ?? 0) >= deps.config.limits.teamSummons) return undefined
+    return summonRole(ctx, routed.role, failedItems, nth, routed.why)
+  }
+
+  /**
    * 构建层检查不通过时自动修复一次（ADR-0021）：拦下的问题原因明确、修法机械（写了 localStorage、缺定位名……），
    * 不值得让使用者手点"从草稿继续"。只接受补丁，修改与继续尤其如此（不变量 5）；补丁命中不了，
    * 按原来的方式进草稿。整个过程出卡片，看得见。
    *
    * 一次修复之后仍不通过、或行为层验证不通过时，再自动恢复，最多 AUTO_RECOVER_ROUNDS 轮（ADR-0029）：
    * 恢复调用先判断是代码没做到还是验证项写错了，判断写进这张卡片；判为验证项写错时给出的修订要先过核对。
+   * 输出落地之前先过一遍构建层检查：相对当前产物多出未通过项的不落地，原因附回同一轮重写一次（ADR-0029 补记）。
    */
   async function autoRepair(ctx: RunContext, failedItems: string[], stage: 'check' | 'verification' = 'check'): Promise<'repaired' | 'failed'> {
     // 构建层检查那一条保留 ADR-0021 的一次修复，再加自动继续的轮数；行为层验证只用自动继续的轮数。
@@ -1311,21 +1394,37 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
     const rounds = ctx.laneId ? 0 : deps.config.limits.autoRecoverRounds
     if (ctx.autoRepairs >= (stage === 'check' ? 1 + rounds : rounds) || ctx.source === 'demo' || ctx.html === null) return 'failed'
     ctx.autoRepairs += 1
+    const recovering = stage === 'verification'
+    // 标题按机制分开数：构建层的自动修复叫"自动修复"，行为层验证不通过后的恢复叫"自动恢复"；上限仍共用上面的计数
+    const recoveries = ctx.recoveries ?? 0
+    ctx.recoveries = recoveries + (recovering ? 1 : 0)
+    const nth = recovering ? recoveries + 1 : ctx.autoRepairs - recoveries
     const text = t(ctx.lang)
     const card = activityCard(
       ctx,
-      ctx.autoRepairs === 1 ? text.autoRepair : text.autoRepairRound(ctx.autoRepairs),
-      stage === 'check' ? text.autoRepairDetail : text.autoRecoverDetail,
+      recovering ? (nth === 1 ? text.autoRecover : text.autoRecoverRound(nth)) : (nth === 1 ? text.autoRepair : text.autoRepairRound(nth)),
+      recovering ? text.autoRecoverDetail : text.autoRepairDetail,
       failedItems,
     )
     await emitDemoDelay(ctx)
     await addCard(ctx.projectId, card)
-    // 同一轮里输出落不了地（不是补丁也落不成文件、补丁命中不了），把原因附回去再提醒一次，仍算这一轮（ADR-0029 补记）；
-    // 再不行就按"没修成"处理，草稿里写原来的未通过项。额度、超时、停止各走各自的原因。
+    // 恢复轮先路由：主助手判断这一轮由谁接手；请到的角色发一张发言卡，意见作为修复的主输入（ADR-0029 补记二）。
+    // 构建层的自动修复不路由：那一步的问题机械、修法明确。上限（LIMIT_TEAM_SUMMONS）用完就直修，路由调用也省下。
+    let teamVoice: { role: PerspectiveRole; point: string; note: string } | undefined
+    if (recovering) teamVoice = await routeRecoveryRound(ctx, failedItems, nth, card.id)
+    // 落地之前的把关：候用的构建层检查与当前产物比，只拦"多出来的未通过项"——构建层的修复本来就是在修没通过的项
+    const failingNow = new Set(
+      checkArtifact(ctx, ctx.html, { truncated: ctx.truncated, isPatch: ctx.appliedPatchCount !== null, patchErrors: ctx.patchErrors })
+        .filter((i) => !i.passed)
+        .map((i) => i.id),
+    )
+    // 同一轮里输出落不了地（不是补丁也落不成文件、补丁命中不了、落地会让检查多出没通过的项），把原因附回去再提醒一次，
+    // 仍算这一轮（ADR-0029 补记）；再不行就按"没修成"处理，草稿里写原来的未通过项。额度、超时、停止各走各自的原因。
     let reminder = ''
     for (;;) {
-      let landed: { html: string; out: RepairOut } | null = null
+      let candidate: { html: string; out: RepairOut; what: string } | null = null
       let unusable = ''
+      let brokeCheck = false
       try {
         const out = await ctx.brain.repair({
           text: ctx.messageText,
@@ -1339,15 +1438,14 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
           hooks: hooksFor(ctx),
           budget: ctx.budget,
           reminder: reminder === '' ? undefined : reminder,
+          teamVoice,
         })
         if ('patch' in out) {
           const result = applyArtifactPatches(ctx.html, out.patch)
           if (result.errors.length > 0) {
             unusable = `补丁在现有文件里命中不了：${result.errors.join('；')}`
           } else {
-            ctx.appliedPatchCount = (ctx.appliedPatchCount ?? 0) + out.patch.length
-            ctx.patchErrors = []
-            landed = { html: result.html, out }
+            candidate = { html: result.html, out, what: '补丁' }
           }
         } else if (ctx.appliedPatchCount !== null) {
           // 整份重写只在首次生成里接受（不变量 5）
@@ -1355,23 +1453,48 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
         } else if (out.truncated) {
           unusable = '整份交付的内容不完整'
         } else {
-          landed = { html: out.html, out }
+          candidate = { html: out.html, out, what: '整份重写' }
         }
       } catch (e) {
         if (!(e instanceof ContentError)) throw e
         unusable = e.message
       }
-      if (landed === null) {
-        const reason = unusable.slice(0, 200)
-        const line = text.repairUnusable(reason)
+      if (candidate !== null) {
+        const { what } = candidate
+        // 验证项带修订时按修订后的核对：定位名随修订挪走的补丁不算引入新问题
+        const revised =
+          'patch' in candidate.out && candidate.out.verification !== undefined ? revisedVerificationPlan(ctx.verification, candidate.out.verification) : null
+        const introduced = checkArtifact(
+          ctx,
+          candidate.html,
+          { truncated: false, isPatch: 'patch' in candidate.out || ctx.appliedPatchCount !== null, patchErrors: [] },
+          revised ?? ctx.verification,
+        ).filter((i) => !i.passed && !failingNow.has(i.id))
+        if (introduced.length > 0) {
+          // 不落地：这一份按"输出不可用"处理，原因附回同一轮
+          candidate = null
+          brokeCheck = true
+          unusable = `${what}落地之后构建层检查会多出没通过的项：${introduced.map((i) => `${i.label}：${i.detail}`).join('；')}`
+        }
+      }
+      if (candidate === null) {
+        const line = text.repairUnusable(unusable.slice(0, 200))
         await updateCard(ctx.projectId, card.id, (c) => {
           if (c.kind === 'activity') c.items.push(line)
         })
         if (reminder !== '') return 'failed'
-        reminder = `上一轮的输出不可用：${reason}。请严格按要求的格式重新输出，find 必须能在现有文件里原样找到，不要重写整份文件。`
+        // 提示词里多带一些原文：编译报错带着出错那几行的代码
+        const reason = unusable.slice(0, 600)
+        reminder = brokeCheck
+          ? `上一轮的输出不可用：${reason}。重新给出补丁：补丁打上去之后，原来通过的每一项检查都必须仍然通过——每个文件都要能编译（括号、引号与 JSX 标签闭合），已有的定位名不要删。`
+          : `上一轮的输出不可用：${reason}。请严格按要求的格式重新输出，find 必须能在现有文件里原样找到，不要重写整份文件。`
         continue
       }
-      const { html, out } = landed
+      const { html, out } = candidate
+      if ('patch' in out) {
+        ctx.appliedPatchCount = (ctx.appliedPatchCount ?? 0) + out.patch.length
+        ctx.patchErrors = []
+      }
       ctx.html = html
       ctx.truncated = false
       await store.writeArtifact(`r:${ctx.runId}`, html)

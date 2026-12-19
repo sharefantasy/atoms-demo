@@ -3,6 +3,7 @@
 // 验证项用到的 data-test 是规格定的定位名：代码与补丁必须逐字实现（ADR-0020）。
 
 import type { PerspectiveRole } from '../../shared/team'
+import { TEAM_NAMES } from '../../shared/team'
 import type { Language, Mode, Perspective, SpecData, PlanData, VerificationPlan } from '../../shared/types/platform'
 import type { ChatMessage } from './model/gateway'
 import { promptRule, renderPrompt } from './prompt-files'
@@ -60,6 +61,14 @@ const PERSPECTIVE_FILES = {
 } as const satisfies Record<PerspectiveRole, PromptFile>
 
 /** 一位角色的一条意见：它看到的是需求原话与简报，看不到别的角色的意见。 */
+/** 恢复轮路由那次调用的消息（ADR-0029 补记二）：主助手判断这一轮由谁接手。 */
+export function routeMessages(failedItems: string[], nth: number, language: Language): ChatMessage[] {
+  return [
+    { role: 'system', content: renderPrompt('main-route', { langRule: langRule(language) }) },
+    { role: 'user', content: `这是第 ${nth} 轮恢复。未通过的项：${JSON.stringify(failedItems)}` },
+  ]
+}
+
 export function perspectiveMessages(text: string, brief: string, role: PerspectiveRole, language: Language): ChatMessage[] {
   return [
     { role: 'system', content: renderPrompt(PERSPECTIVE_FILES[role], { langRule: langRule(language) }) },
@@ -147,10 +156,16 @@ export function repairMessages(input: {
   language: Language
   /** 上一轮输出不可用的原因（ADR-0029 补记）；首次为空串。 */
   reminder?: string
+  /** 恢复轮路由请到的角色与它的意见（ADR-0029 补记二）；没有请角色时没有这一项。 */
+  teamVoice?: { role: PerspectiveRole; point: string; note: string }
 }): ChatMessage[] {
   // 有代码就以补丁修，没有代码（上次没留下任何东西）就整份重写：两份提示词各是一个文件
   const file: PromptFile = input.currentHtml ? 'engineer-repair-patch' : 'engineer-repair-full'
   const system = renderPrompt(file, { langRule: langRule(input.language), reminder: input.reminder ?? '' })
+  // 点将的意见是这一轮修复的主输入（ADR-0029 补记二）；没有请角色时这一行不出现
+  const teamVoice = input.teamVoice
+    ? `本轮流路由请 ${TEAM_NAMES[input.teamVoice.role]}（${input.teamVoice.role}）先看过：${input.teamVoice.point}（考虑：${input.teamVoice.note}）。这一轮优先按它的意见修。`
+    : ''
   if (input.currentHtml) {
     return [
       { role: 'system', content: system },
@@ -159,7 +174,7 @@ export function repairMessages(input: {
         content: `用户最初的话：${input.text}
 未通过的项：${JSON.stringify(input.failedItems)}
 ${input.spec ? `规格：${JSON.stringify(input.spec)}` : ''}
-验证项：${JSON.stringify(input.verification)}${requiredNamesLine(input.verification)}
+验证项：${JSON.stringify(input.verification)}${requiredNamesLine(input.verification)}${teamVoice ? `\n${teamVoice}` : ''}
 现有文件：\n${input.currentHtml}`,
       },
     ]

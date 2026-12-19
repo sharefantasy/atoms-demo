@@ -6,10 +6,10 @@ import { parseModelFiles, serializeReactArtifact } from './artifact-files'
 import { PERSPECTIVE_ROLES, type PerspectiveRole } from '../../shared/team'
 import type { Disposition, Perspective, VerificationPlan } from '../../shared/types/platform'
 import type { Config } from '../config'
-import type { BriefInput, BriefOut, Brain, BrainIo, CodeOut, EditInput, EditOut, PerspectiveInput, PerspectiveOut, PlanInput, PlanOut, RepairInput, RepairOut, SpecInput, SpecOut } from './brain'
+import type { BriefInput, BriefOut, Brain, BrainIo, CodeOut, EditInput, EditOut, PerspectiveInput, PerspectiveOut, PlanInput, PlanOut, RepairInput, RepairOut, RouteInput, RouteOut, SpecInput, SpecOut } from './brain'
 import { ContentError, takeBudget } from './brain'
 import type { ChatMessage, ModelGateway } from './model/gateway'
-import { briefMessages, codeMessages, editDecideMessages, existingDataTests, patchMessages, perspectiveMessages, planMessages, repairMessages, specMessages } from './prompts'
+import { briefMessages, codeMessages, editDecideMessages, existingDataTests, patchMessages, perspectiveMessages, planMessages, repairMessages, routeMessages, specMessages } from './prompts'
 import { plausibleSelector } from './selectors'
 
 // 选择器的形状在输出边界上就查（实测：修改判定的验证项里出现方括号嵌套的选择器，补丁之后到浏览器里才报"选择器无效"，这一轮只能进草稿）
@@ -124,7 +124,7 @@ const specWithQuestionSchema = specOutSchema.extend({
 })
 
 // 长度都是确定的规则：超出的截断，不因此判为不合法
-const LIMITS = { brief: 240, point: 80, note: 160, summary: 160, reason: 120, into: 40 } as const
+const LIMITS = { brief: 240, point: 80, note: 160, summary: 160, reason: 120, into: 40, why: 200 } as const
 
 function clip(text: string, max: number): string {
   const chars = [...text.trim()]
@@ -251,6 +251,13 @@ export function createModelBrain(gateway: ModelGateway, _config: Config): Brain 
         false,
       )
       return { point: clip(out.point, LIMITS.point), note: clip(out.note, LIMITS.note) }
+    },
+
+    async route(input: RouteInput): Promise<RouteOut> {
+      const routeOutSchema = z.object({ role: z.enum(['none', ...PERSPECTIVE_ROLES]), why: z.string().optional() })
+      // 不重试：路由是恢复轮的加分项，输出不合法就按"不请角色"处理（流水线里吞掉，ADR-0029 补记二）
+      const out = await callJson(routeOutSchema, routeMessages(input.failedItems, input.nth, input.language), input, '轮次路由', false)
+      return { role: out.role, why: clip(out.why ?? '', LIMITS.why) }
     },
 
     async spec(input: SpecInput): Promise<SpecOut> {

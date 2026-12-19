@@ -135,6 +135,8 @@ export function testConfig(overrides: Partial<Config['limits']> = {}, model: Par
     callsPlan: 6,
     callsContinue: 4,
     autoRecoverRounds: 2,
+    // 恢复轮点将默认关掉：既有测试的额度账都按"没有路由调用"校准；要测路由的用例显式传 teamSummons
+    teamSummons: 0,
     messageChars: 2000,
     queueLength: 5,
     draftsKept: 10,
@@ -165,6 +167,9 @@ export function testConfig(overrides: Partial<Config['limits']> = {}, model: Par
     demoCardDelayMs: [0, 0],
     presetsEnabled: false,
     teamDeliberation: false,
+    deliberationLiveThought: false,
+    // 单测里不启服务端验证沙箱：验证结果由测试自己交回（ADR-0032 的两条路径各有专门用例）
+    verify: { runner: 'off', browserPath: '', runTimeoutMs: 60000, pageTimeoutMs: 15000 },
   }
 }
 
@@ -202,8 +207,11 @@ export function fakeGateway(script: (string | GatewayScript)[]): ModelGateway & 
   return gateway
 }
 
-/** 按提示词的特征串识别这是哪一步的调用；赛马两路并发时顺序不定，必须按内容取预置回复。 */
+/** 按提示词的特征串识别这是哪一步的调用；赛马两路并发时顺序不定，必须按内容取预置回复。
+ *  route 与 perspective 排在最前：它们的用户消息里带着"未通过的项"，先查才不会被认成修复。 */
 const PROMPT_MARKERS = {
+  route: '由谁接手',
+  perspective: '一条最重要的意见',
   repair: '未通过的项',
   patch: '变更说明',
   editDecide: '修改还是提问',
@@ -221,7 +229,7 @@ export function fakeGatewayByPrompt(responses: Partial<Record<PromptKind, Reply>
   callsOf: Record<PromptKind, number>
 } {
   const calls: ChatMessage[][] = []
-  const callsOf: Record<PromptKind, number> = { repair: 0, patch: 0, editDecide: 0, spec: 0, plan: 0, code: 0 }
+  const callsOf: Record<PromptKind, number> = { route: 0, perspective: 0, repair: 0, patch: 0, editDecide: 0, spec: 0, plan: 0, code: 0 }
   function kindOf(messages: ChatMessage[]): PromptKind {
     const all = messages.map((m) => m.content).join('\n')
     for (const [kind, marker] of Object.entries(PROMPT_MARKERS) as [PromptKind, string][]) {
@@ -242,6 +250,10 @@ export function fakeGatewayByPrompt(responses: Partial<Record<PromptKind, Reply>
       const reply = responses[kind]
       const entry: string | GatewayScript | undefined =
         typeof reply === 'function' ? reply(nth) : reply
+      // 没写剧本的轮次路由按"不请角色"应答：不写 route 的既有测试保持原语义、也不多耗额度
+      if (kind === 'route' && entry === undefined) {
+        return { content: '{"role":"none","why":""}', finishReason: 'stop', channel: 'primary' }
+      }
       if (typeof entry !== 'string' && entry?.hang) {
         return new Promise<CompletionResult>((_, reject) => {
           opts.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })

@@ -18,6 +18,8 @@ export interface Limits {
   callsContinue: number
   /** 运行内自动继续的轮数上限（ADR-0029）：构建层检查或行为层验证不通过时，先判断再恢复；0 为关闭。 */
   autoRecoverRounds: number
+  /** 每次运行里恢复轮最多请几位角色接手（ADR-0029 补记二）：每轮至多一位、每次运行累计不超过这个数；0 为不请。 */
+  teamSummons: number
   messageChars: number
   queueLength: number
   draftsKept: number
@@ -141,14 +143,17 @@ export function loadConfig(source: Record<string, string | undefined> = process.
       platformConcurrency: num(env, 'LIMIT_PLATFORM_CONCURRENCY', 2),
       minIntervalMs: num(env, 'LIMIT_MIN_INTERVAL_MS', 500),
       retries: num(env, 'LIMIT_RETRIES', 3),
-      // 三类运行的上限都留出了"构建层检查不通过后自动修复一次"的那一次调用（ADR-0021）；
-      // 首次、Plan、继续三类另加五次给团队研讨——简报一次、角色最多四位（ADR-0023）。追加修改不研讨。
-      // 追加修改是 10（ADR-0029）：上限是护栏，正常的追加修改只用两次（判定、补丁），多出来的只给自动修复与自动恢复用。
+      // 调用上限只数主流程的调用：规格、计划、代码，以及它们之后的自动修复与运行内自动恢复（ADR-0021、0029）。
+      // 团队研讨的调用走自己的计数，不计入（ADR-0023 补记，2026-12-19）——所有者的口径：10 次指的是自动修复。
+      // 上限是护栏：正常的生成只用三次、追加修改只用两次（判定、补丁），多出来的留给自动修复与自动恢复。
       callsFirst: num(env, 'LIMIT_MODEL_CALLS_FIRST', 10),
       callsEdit: num(env, 'LIMIT_MODEL_CALLS_EDIT', 10),
       callsPlan: num(env, 'LIMIT_MODEL_CALLS_PLAN', 11),
       callsContinue: num(env, 'LIMIT_MODEL_CALLS_CONTINUE', 9),
       autoRecoverRounds: rounds(env, 'AUTO_RECOVER_ROUNDS', 2),
+      // 恢复轮点将的累计上限（ADR-0029 补记二，2026-12-19）：两轮恢复每轮至多请一位，默认 2 正好够用；
+      // 路由与请将的调用算恢复工作，计入主流程额度（所有者的口径：10 次指自动修复，恢复的工作都在这份额度里）
+      teamSummons: rounds(env, 'LIMIT_TEAM_SUMMONS', 2),
       messageChars: num(env, 'LIMIT_MESSAGE_CHARS', 2000),
       queueLength: num(env, 'LIMIT_QUEUE_LENGTH', 5),
       draftsKept: num(env, 'LIMIT_DRAFTS_KEPT', 10),
